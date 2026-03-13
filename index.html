@@ -1,0 +1,1862 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Demo styler + Inspektor</title>
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://unpkg.com/@phosphor-icons/web"></script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html { font-size: 16px; }
+    body { background: #f1f5f9; color: #0f172a; transition: background 0.3s ease, color 0.3s ease; margin: 0; }
+    body.dark-mode { background: #020617; color: #f8fafc; }
+    input[type="color"] { -webkit-appearance: none; border: none; padding: 0; cursor: pointer; }
+    input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+    input[type="color"]::-webkit-color-swatch { border: none; border-radius: 0; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    body.dark-mode ::-webkit-scrollbar-thumb { background: #334155; }
+    input, button, select, textarea { font-family: inherit; }
+
+    .btn-anim { transition: all 0.15s ease; cursor: pointer; }
+    .btn-anim:hover { filter: brightness(1.1); transform: translateY(-1px); }
+    .btn-anim:active { filter: brightness(0.9); transform: translateY(1px); }
+
+    /* Zcela opravený hover pro sitemap node, který už nezpůsobuje "skákání" při zoomu */
+    .sitemap-node { transition: border-color 0.2s ease, box-shadow 0.2s ease; outline: 2px solid transparent; outline-offset: -2px; }
+    .sitemap-node:hover { border-color: transparent !important; outline-color: #3b82f6; box-shadow: 0 12px 30px rgba(0,0,0,0.15) !important; }
+
+    .inspector-mode .inspectable { cursor: crosshair !important; transition: outline 0.1s ease, filter 0.1s ease; }
+    .inspector-mode .inspectable:hover { outline: 3px solid #3b82f6 !important; outline-offset: -3px; border-radius: inherit; z-index: 50; position: relative; filter: brightness(1.05); }
+
+    .ph, .ph-thin, .ph-light, .ph-bold, .ph-fill, .ph-duotone { display: inline-flex; align-items: center; justify-content: center; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useCallback, useRef, useEffect, useMemo } = React;
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   ZÁCHRANNÁ SÍŤ (ERROR BOUNDARY)
+═══════════════════════════════════════════════════════════════════════════ */
+class ErrorBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { hasError: false, error: null }; }
+  static getDerivedStateFromError(error) { return { hasError: true, error }; }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{padding: '40px', color: '#7f1d1d', background: '#fee2e2', minHeight: '100vh', fontFamily: 'sans-serif'}}>
+            <h2 style={{fontSize: '24px', fontWeight: 'bold', marginBottom: '16px'}}>Aplikace narazila na chybu 🚨</h2>
+            <pre style={{background: 'rgba(0,0,0,0.05)', padding: '20px', borderRadius: '12px', overflowX: 'auto', fontWeight: 'bold'}}>
+                {this.state.error && this.state.error.toString()}
+            </pre>
+            <button onClick={() => window.location.reload()} style={{marginTop: '20px', padding: '10px 20px', background: '#7f1d1d', color: '#fff', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold'}}>Znovu načíst aplikaci</button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   VÝPOČTY BAREV (COLOR MATH)
+═══════════════════════════════════════════════════════════════════════════ */
+const SHADES = [50,100,200,300,400,500,600,700,800,900,950];
+const SL={50:.97,100:.94,200:.87,300:.76,400:.63,500:.50,600:.40,700:.30,800:.21,900:.14,950:.08};
+const SS={50:.50,100:.62,200:.73,300:.84,400:.92,500:1,600:1,700:.95,800:.85,900:.75,950:.65};
+
+function hex2rgb(hex){ let n=(hex||"#000000").replace("#",""); if(n.length===3)n=n.split("").map(c=>c+c).join(""); return[parseInt(n.slice(0,2),16),parseInt(n.slice(2,4),16),parseInt(n.slice(4,6),16)]; }
+function rgb2hex(r,g,b){return"#"+[r,g,b].map(v=>Math.max(0,Math.min(255,Math.round(v))).toString(16).padStart(2,"0")).join("");}
+function rgb2hsl(r,g,b){
+  r/=255;g/=255;b/=255;
+  const mx=Math.max(r,g,b),mn=Math.min(r,g,b);
+  let h=0,s=0,l=(mx+mn)/2;
+  if(mx!==mn){const d=mx-mn;s=l>.5?d/(2-mx-mn):d/(mx+mn); if(mx===r)h=((g-b)/d+(g<b?6:0))/6;else if(mx===g)h=((b-r)/d+2)/6;else h=((r-g)/d+4)/6;}
+  return[h*360,s,l];
+}
+function hsl2rgb(h,s,l){
+  h/=360;if(s===0){const v=Math.round(l*255);return[v,v,v];}
+  const q=l<.5?l*(1+s):l+s-l*s,p=2*l-q;
+  const hue=t=>{if(t<0)t+=1;if(t>1)t-=1;if(t<1/6)return p+(q-p)*6*t;if(t<1/2)return q;if(t<2/3)return p+(q-p)*(2/3-t)*6;return p;};
+  return[hue(h+1/3),hue(h),hue(h-1/3)].map(v=>Math.round(v*255));
+}
+function getShadcnHsl(hex) { const [h, s, l] = rgb2hsl(...hex2rgb(hex)); return `${h.toFixed(1)} ${Math.round(s*100)}% ${Math.round(l*100)}%`; }
+const hex2hsl=hex=>rgb2hsl(...hex2rgb(hex));
+const hsl2hex=(h,s,l)=>rgb2hex(...hsl2rgb(h,s,l));
+const isHex=h=>/^#[0-9a-fA-F]{6}$/.test(h);
+
+function makeScale(hex){try{const[h,s]=hex2hsl(hex);return Object.fromEntries(SHADES.map(sh=>[sh,hsl2hex(h,Math.min(1,s*SS[sh]),SL[sh])]));}catch{return Object.fromEntries(SHADES.map(sh=>[sh,"#cccccc"]));}}
+function makeNeutral(hex){try{const[h]=hex2hsl(hex);return Object.fromEntries(SHADES.map(sh=>[sh,hsl2hex(h,0.06,SL[sh])]));}catch{return Object.fromEntries(SHADES.map(sh=>[sh,"#cccccc"]));}}
+function makeStatus(hex){
+  try{const[,s]=hex2hsl(hex);const sat=Math.max(.55,Math.min(.85,s)); return{success:makeScale(hsl2hex(142,sat,.45)),warning:makeScale(hsl2hex(38,sat,.50)),error:makeScale(hsl2hex(4,sat,.50))};}
+  catch{return{success:makeScale("#22c55e"),warning:makeScale("#f59e0b"),error:makeScale("#ef4444")};}
+}
+function relLum(hex){ return hex2rgb(hex).map(c=>{const s=c/255;return s<=0.03928?s/12.92:Math.pow((s+0.055)/1.055,2.4);}).reduce((sum,v,i)=>sum+[.2126,.7152,.0722][i]*v,0); }
+function contrastRatio(h1,h2){ const[L1,L2]=[relLum(h1),relLum(h2)]; return(Math.max(L1,L2)+.05)/(Math.min(L1,L2)+.05); }
+function wcagLevel(ratio){ if(ratio>=7) return{label:"AAA",bg:"#dcfce7",color:"#14532d"}; if(ratio>=4.5) return{label:"AA",bg:"#dbeafe",color:"#1e3a8a"}; if(ratio>=3) return{label:"Lg",bg:"#fef9c3",color:"#713f12"}; return {label:"Fail",bg:"#fee2e2",color:"#7f1d1d"}; }
+function ink(hex){const[,,l]=hex2hsl(hex);return l>.54?"#111827":"#f9fafb";}
+function alpha(hex,a){const[r,g,b]=hex2rgb(hex);return`rgba(${r},${g},${b},${a})`;}
+
+const WEIGHTS = [
+  {label:"300 (Light)", value:300},{label:"400 (Regular)", value:400},{label:"500 (Medium)", value:500},
+  {label:"600 (Semibold)", value:600},{label:"700 (Bold)", value:700},{label:"800 (Extra Bold)", value:800},
+  {label:"900 (Black)", value:900}
+];
+
+const ICON_WEIGHTS = [
+  {label:"Regular", value:"regular"},{label:"Thin", value:"thin"},{label:"Light", value:"light"},
+  {label:"Bold", value:"bold"},{label:"Fill", value:"fill"},{label:"Duotone", value:"duotone"}
+];
+
+const getTheme = (isDark, neutral, headingW, uiW, bodyW, iconW) => ({
+  bgBase: isDark ? neutral[950] : '#ffffff',
+  bgAlt: isDark ? neutral[900] : neutral[50],
+  textBase: isDark ? '#ffffff' : neutral[900],
+  textMuted: isDark ? neutral[400] : neutral[500],
+  border: isDark ? neutral[800] : neutral[200],
+  borderAlt: isDark ? neutral[800] : neutral[100],
+  isDark, headingW, uiW, bodyW, iconW
+});
+
+const i = (name, color) => ({ className: "inspectable", "data-inspect-name": name, "data-inspect-color": color });
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   IKONY - PHOSPHOR ICONS HELPER
+═══════════════════════════════════════════════════════════════════════════ */
+function PIcon({ name, weight, color, size="1em", style={}, className="", ...props }) {
+  const prefix = weight === 'regular' ? 'ph' : `ph-${weight}`;
+  return <i className={`${prefix} ph-${name} ${className}`} style={{ color, fontSize: size, ...style }} {...props} />;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   ZÁKLADNÍ PRVKY & INTERAKTIVNÍ KOMPONENTY
+═══════════════════════════════════════════════════════════════════════════ */
+function HoverTooltip({ info }) {
+  if (!info) return null;
+  return (
+    <div style={{ position: 'fixed', top: info.y + 15, left: info.x + 15, backgroundColor: '#0f172a', color: '#fff', padding: '8px 14px', borderRadius: '8px', fontSize: '13px', fontWeight: '800', zIndex: 10000, pointerEvents: 'none', boxShadow: '0 10px 25px rgba(0,0,0,0.3)', border: '1px solid rgba(255,255,255,0.1)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+      <div style={{width:'14px', height:'14px', borderRadius:'3px', backgroundColor: info.color, border:'1px solid rgba(255,255,255,0.2)'}} />
+      <span style={{color: '#94a3b8', fontWeight: 500}}>{info.name}</span><span>{info.color.toUpperCase()}</span>
+    </div>
+  );
+}
+
+function InteractiveToggle({ b, t }) {
+    const [on, setOn] = useState(true);
+    return (<div onClick={() => setOn(!on)} className="inspectable btn-anim" data-inspect-name={on ? "primary-500" : "neutral-400"} data-inspect-color={on ? b[500] : t.textMuted} style={{width: 44, height: 24, borderRadius: 12, backgroundColor: on ? b[500] : t.textMuted, position: 'relative', cursor: 'pointer', transition: 'background-color 0.2s'}}><div style={{width: 20, height: 20, borderRadius: 10, backgroundColor: '#fff', position: 'absolute', top: 2, left: on ? 22 : 2, transition: 'left 0.2s', boxShadow: '0 2px 5px rgba(0,0,0,0.2)'}} /></div>)
+}
+
+function InteractiveCheckbox({ b, t }) {
+    const [on, setOn] = useState(true);
+    return (<div onClick={() => setOn(!on)} className="inspectable btn-anim" data-inspect-name={on ? "primary-500" : "bgBase"} data-inspect-color={on ? b[500] : t.bgBase} style={{width: 22, height: 22, borderRadius: 6, backgroundColor: on ? b[500] : t.bgBase, border: `2px solid ${on ? b[500] : t.textMuted}`, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', transition: 'all 0.2s'}}>{on && <PIcon name="check" weight="bold" color="#fff" size="14px" />}</div>)
+}
+
+function InteractiveRadio({ b, t }) {
+    const [on, setOn] = useState(true);
+    return (<div onClick={() => setOn(!on)} className="inspectable btn-anim" data-inspect-name={on ? "primary-500" : "bgBase"} data-inspect-color={on ? b[500] : t.bgBase} style={{width: 22, height: 22, borderRadius: 11, border: `2px solid ${on ? b[500] : t.textMuted}`, backgroundColor: t.bgBase, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', transition: 'all 0.2s'}}>{on && <div style={{width: 10, height: 10, borderRadius: 5, backgroundColor: b[500]}} />}</div>)
+}
+
+function InteractiveTabs({ b, t }) {
+    const [active, setActive] = useState(0);
+    return (<div style={{display: 'flex', borderBottom: `1px solid ${t.border}`}}>{['Přehled', 'Integrace', 'Fakturace'].map((tab, idx) => (<div key={idx} onClick={() => setActive(idx)} className="inspectable btn-anim" data-inspect-name={active === idx ? "primary-600" : "textMuted"} data-inspect-color={active === idx ? b[600] : t.textMuted} style={{padding: '10px 20px', fontSize: '14px', fontWeight: active === idx ? t.uiW : t.bodyW, color: active === idx ? (t.isDark ? b[400] : b[600]) : t.textMuted, borderBottom: active === idx ? `2px solid ${b[500]}` : '2px solid transparent', marginBottom: '-1px', transition: 'all 0.2s'}}>{tab}</div>))}</div>);
+}
+
+function InteractiveAccordion({ t }) {
+    const [open, setOpen] = useState(false);
+    return (<div style={{border:`1px solid ${t.border}`, borderRadius:"10px", overflow: "hidden"}}><div onClick={()=>setOpen(!open)} className="inspectable btn-anim" data-inspect-name="bgAlt" data-inspect-color={t.bgAlt} style={{padding:"16px 20px", display:"flex", justifyContent:"space-between", alignItems:"center", backgroundColor:t.bgAlt, borderBottom: open ? `1px solid ${t.border}` : 'none'}}><span style={{fontSize:"14px", fontWeight:t.uiW, color:t.textBase}}>Otevřít sekci s detaily (Accordion)</span><PIcon name="caret-down" weight={t.iconW} color={t.textMuted} size="16px" style={{transform: open ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.3s ease'}} /></div><div style={{maxHeight: open ? '150px' : '0', transition: 'max-height 0.3s ease', backgroundColor: t.bgBase}}><div style={{padding:"16px 20px", fontSize:"14px", fontWeight:t.bodyW, color:t.textMuted, lineHeight:1.6}}>Toto je dynamický obsah akordeonu. Můžete plynule testovat rozbalování a zkoumat barvy jednotlivých stavů.</div></div></div>)
+}
+
+function InteractivePopover({ t }) {
+    const [open, setOpen] = useState(false);
+    return (<div style={{position: 'relative', display: 'inline-block'}}><button onClick={()=>setOpen(!open)} className="btn-anim inspectable" data-inspect-name="bgAlt" data-inspect-color={t.bgAlt} style={{padding:"10px 18px", borderRadius:"8px", border:`1px solid ${t.border}`, backgroundColor:t.bgAlt, color:t.textBase, fontSize:"14px", fontWeight: t.uiW, display:"flex", alignItems:"center", gap:"8px"}}>Akce (Popover) <PIcon name="caret-down" weight={t.iconW} /></button>{open && (<div className="inspectable" data-inspect-name="bgBase" data-inspect-color={t.bgBase} style={{position:"absolute", top:"120%", left:0, backgroundColor:t.bgBase, border:`1px solid ${t.border}`, borderRadius:"12px", width:"200px", boxShadow: '0 12px 30px rgba(0,0,0,0.15)', zIndex: 10, overflow: 'hidden', padding: '6px'}}>{[{l:"Upravit profil", i:"pencil-simple"}, {l:"Nastavení", i:"gear"}, {l:"Odhlásit se", i:"sign-out", danger:true}].map((item, idx) => (<div key={idx} onClick={()=>setOpen(false)} style={{padding: '10px 14px', borderRadius: '8px', fontSize: '13px', fontWeight: t.bodyW, color: item.danger ? '#ef4444' : t.textBase, cursor: 'pointer', marginBottom: idx===1 ? '6px' : '0', borderBottom: idx===1 ? `1px solid ${t.borderAlt}` : 'none', display:"flex", alignItems:"center", gap:"10px"}} onMouseEnter={e => e.currentTarget.style.backgroundColor = t.bgAlt} onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}><PIcon name={item.i} weight={t.iconW} size="16px" />{item.l}</div>))}</div>)}</div>)
+}
+
+function InteractiveTooltip({ b, n, t }) {
+    const [show, setShow] = useState(false);
+    return (<div style={{position:"relative", display:"inline-block"}} onMouseEnter={()=>setShow(true)} onMouseLeave={()=>setShow(false)}><span className="inspectable" data-inspect-name="primary-500" data-inspect-color={b[500]} style={{fontSize:"15px", fontWeight: t.uiW, color:b[500], textDecoration:"underline", cursor:"help", padding: '10px 0'}}>Přejetím ukaž Tooltip</span>{show && (<div className="inspectable" data-inspect-name="neutral-800" data-inspect-color={t.isDark?n[200]:n[800]} style={{position:"absolute", top:"100%", left:"50%", transform:"translateX(-50%)", backgroundColor:t.isDark?n[200]:n[800], color:t.isDark?n[900]:"#fff", padding:"6px 12px", borderRadius:"6px", fontSize:"12px", fontWeight:t.uiW, whiteSpace:"nowrap", marginTop: '8px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)', zIndex: 100}}>Zde je obsah Tooltipu</div>)}</div>)
+}
+
+function InteractiveModal({ b, n, st, t }) {
+    const [open, setOpen] = useState(false);
+    return (<div><button onClick={()=>setOpen(true)} className="btn-anim" style={{padding: '10px 18px', borderRadius: '8px', border: `1px solid ${t.border}`, background: t.bgAlt, color: t.textBase, fontSize: '14px', fontWeight: t.uiW, display:"flex", alignItems:"center", gap:"8px"}}><PIcon name="app-window" weight={t.iconW} size="18px" /> Otevřít Modál</button>{open && (<div style={{position: 'fixed', inset: 0, zIndex: 100, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden'}}><div onClick={()=>setOpen(false)} style={{position: 'absolute', inset: 0, backgroundColor: alpha(n[900], 0.6), cursor: 'pointer', borderRadius: '12px'}} /><div className="inspectable" data-inspect-name="bgBase" data-inspect-color={t.bgBase} style={{position: 'relative', width: '340px', backgroundColor: t.bgBase, borderRadius: '16px', padding: '28px', boxShadow: '0 25px 50px rgba(0,0,0,0.25)', border: `1px solid ${t.border}`}}><div style={{display:"flex", alignItems:"center", gap:"12px", marginBottom:"16px"}}><div style={{width:"40px", height:"40px", borderRadius:"50%", backgroundColor:st.error[100], color:st.error[600], display:"flex", alignItems:"center", justifyContent:"center"}}><PIcon name="warning" weight="fill" size="20px" /></div><h3 style={{fontSize: '18px', fontWeight: t.headingW, color: t.textBase, margin: 0}}>Potvrdit smazání</h3></div><p style={{fontSize: '14px', fontWeight: t.bodyW, color: t.textMuted, margin: '0 0 28px 0', lineHeight: 1.6}}>Opravdu si přejete smazat tento projekt? Tento krok je nevratný a veškerá data budou ztracena.</p><div style={{display: 'flex', justifyContent: 'flex-end', gap: '12px'}}><button onClick={()=>setOpen(false)} className="btn-anim" style={{padding: '10px 18px', borderRadius: '10px', border: `1px solid ${t.border}`, background: t.bgAlt, color: t.textBase, fontWeight: t.uiW}}>Zrušit</button><button onClick={()=>setOpen(false)} className="btn-anim" style={{padding: '10px 18px', borderRadius: '10px', border: 'none', background: st.error[500], color: '#fff', fontWeight: t.uiW}}>Smazat</button></div></div></div>)}</div>)
+}
+
+function InteractiveToast({ sec, st, t }) {
+    const [show, setShow] = useState(true);
+    return (<div style={{minHeight: "60px"}}>{!show && <button onClick={()=>setShow(true)} className="btn-anim" style={{padding: '10px 18px', borderRadius: '8px', border: `1px solid ${t.border}`, background: t.bgAlt, color: t.textBase, fontSize: '14px', fontWeight: t.uiW, display:"flex", alignItems:"center", gap:"8px"}}><PIcon name="bell" weight={t.iconW} size="18px" /> Zobrazit Notifikaci</button>}{show && (<div className="inspectable" data-inspect-name="bgBase" data-inspect-color={t.bgBase} style={{padding:"14px 20px", borderRadius:"12px", backgroundColor:t.bgBase, border:`1px solid ${t.border}`, borderLeft:`5px solid ${st.success[500]}`, display:"flex", alignItems:"center", justifyContent:"space-between", boxShadow: '0 10px 25px rgba(0,0,0,0.1)'}}><div style={{display:"flex", alignItems:"flex-start", gap:"12px"}}><PIcon name="check-circle" weight="fill" color={st.success[500]} size="20px" style={{marginTop:"2px"}}/><div><div style={{fontSize:"14px", fontWeight:t.uiW, color:t.textBase}}>Úspěšně uloženo (Toast)</div><div style={{fontSize:"13px", fontWeight:t.bodyW, color:t.textMuted, marginTop: '4px'}}>Vaše změny byly úspěšně aplikovány.</div></div></div><PIcon name="x" weight={t.iconW} size="18px" color={t.textMuted} onClick={()=>setShow(false)} style={{cursor:"pointer", marginLeft:"16px"}} className="btn-anim" /></div>)}</div>)
+}
+
+function SwatchRow({name,scale,label,copiedKey,onCopy, t}){
+  return(
+    <div style={{marginBottom:"24px"}}>
+      <p style={{fontSize:"13px",fontWeight:t.uiW,color:"#94a3b8",textTransform:"uppercase",letterSpacing:"0.1em",margin:"0 0 10px"}}>{label}</p>
+      <div style={{display:"flex",borderRadius:"12px",overflow:"hidden",gap:"1px"}}>
+        {SHADES.map(sh=>{
+          const c=scale[sh],key=`${name}-${sh}`,tc=ink(c),ok=copiedKey===key;
+          const ratioW=contrastRatio(c,"#ffffff"),ratioB=contrastRatio(c,"#111827"), bestRatio=Math.max(ratioW,ratioB), lvl=wcagLevel(bestRatio);
+          return(
+            <button key={sh} onClick={()=>onCopy(c,key)}
+              style={{flex:1,backgroundColor:c,border:"none",cursor:"pointer",padding:"16px 0 12px",display:"flex",flexDirection:"column",alignItems:"center",transition:"transform .1s, box-shadow .1s",position:"relative"}}
+              onMouseEnter={e=>{e.currentTarget.style.transform="scaleY(1.15)";e.currentTarget.style.zIndex=10;e.currentTarget.style.boxShadow="0 4px 16px rgba(0,0,0,.25)";}}
+              onMouseLeave={e=>{e.currentTarget.style.transform="scaleY(1)";e.currentTarget.style.zIndex=1;e.currentTarget.style.boxShadow="none";}}
+              title={`${sh}: ${c} — Kontrast ${bestRatio.toFixed(1)}:1 (${lvl.label})`}>
+              <span style={{color:tc,fontSize:"14px",fontWeight:t.headingW,lineHeight:1}}>{sh}</span>
+              <span style={{color:tc,fontSize:"11px",fontFamily:"ui-monospace,monospace",fontWeight:t.bodyW,opacity:.8,marginTop:"6px", marginBottom: "8px"}}>{ok?"✓":c.slice(1).toUpperCase()}</span>
+              <span style={{fontSize:"9px",fontWeight:t.uiW,padding:"3px 6px",borderRadius:"5px",backgroundColor:alpha(lvl.bg,0.9),color:lvl.color, border: `1px solid ${alpha(lvl.color, 0.2)}`}}>{lvl.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function Field({label,value,onChange,placeholder,mono=false,small=false,isDark=false, t}){
+  return(
+    <div style={{marginBottom:"12px"}}>
+      <div style={{fontSize:"13px",fontWeight:t?.uiW||700,color:"#64748b",letterSpacing:"0.03em",marginBottom:"6px"}}>{label}</div>
+      <input value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder}
+        style={{width:"100%",padding:"10px 14px",border:`1px solid ${isDark?"#334155":"#e2e8f0"}`,borderRadius:"10px",fontSize:small?"14px":"15px",fontWeight:t?.bodyW||400,fontFamily:mono?"ui-monospace,monospace":"inherit",color:isDark?"#fff":"#334155",backgroundColor:isDark?"#1e293b":"#fff",outline:"none",transition:"border-color .15s"}}
+        onFocus={e=>e.target.style.borderColor=isDark?"#94a3b8":"#94a3b8"} onBlur={e=>e.target.style.borderColor=isDark?"#334155":"#e2e8f0"} />
+    </div>
+  );
+}
+
+function SelectField({label,value,onChange,options,isDark, t}) {
+  return (
+    <div>
+      <div style={{fontSize:"13px",fontWeight:t.uiW,color:"#64748b",marginBottom:"6px"}}>{label}</div>
+      <select value={value} onChange={e=>onChange(e.target.value)} style={{width:"100%", padding:"10px 14px",border:`1px solid ${isDark?"#334155":"#e2e8f0"}`,borderRadius:"10px",fontSize:"14px",color:isDark?"#fff":"#334155",backgroundColor:isDark?"#1e293b":"#fff",fontWeight:600, outline:"none", appearance: "none", backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%2394a3b8' strokeWidth='1.5' fill='none' strokeLinecap='round'/%3E%3C/svg%3E")`, backgroundRepeat: "no-repeat", backgroundPosition: "calc(100% - 14px) center"}}>
+        {options.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+    </div>
+  )
+}
+
+function CodeBlock({code,color, t}){
+  return <pre style={{background:"#0f172a",color,borderRadius:"12px",padding:"20px",fontSize:"14px",fontFamily:"ui-monospace,monospace",fontWeight:t.bodyW,overflowX:"auto",maxHeight:"200px",overflowY:"auto",lineHeight:1.75,margin:0}}>{(code||"").split("\n").slice(0,14).join("\n")}{(code||"").split("\n").length>14?"\n  ...":""}</pre>;
+}
+
+function downloadSVG(svgStr, filename){
+  const blob = new Blob([svgStr], {type:"image/svg+xml;charset=utf-8"});
+  const url = URL.createObjectURL(blob); const a = document.createElement("a");
+  a.href = url; a.download = filename; document.body.appendChild(a); a.click();
+  document.body.removeChild(a); setTimeout(()=>URL.revokeObjectURL(url), 120);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   KOMPONENTY: GRAFY A IKONY
+═══════════════════════════════════════════════════════════════════════════ */
+function AreaChart({brand,neutral}){
+  const pts=[[10,82],[35,67],[60,74],[85,48],[110,57],[135,37],[160,44],[185,25],[210,33],[235,20],[260,28],[285,10]];
+  const d=pts.map((p,i)=>`${i===0?"M":"L"}${p[0]},${p[1]}`).join(" ");
+  return(
+    <svg viewBox="0 0 300 110" style={{width:"100%",display:"block",overflow:"visible"}}>
+      {[.25,.5,.75,1].map(t=>{const y=90-t*74;return<line key={t} x1={10} y1={y} x2={290} y2={y} stroke={neutral[200]} strokeWidth="1"/>;})}
+      <path d={d+` L285,90 L10,90 Z`} fill={alpha(brand[400], 0.15)} {...i("primary-400 (alpha)", alpha(brand[400], 0.15))}/>
+      <path d={d} fill="none" stroke={brand[500]} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" {...i("primary-500", brand[500])}/>
+      {pts.map((p,ind)=><circle key={ind} cx={p[0]} cy={p[1]} r={ind===11?4:0} fill={brand[500]}/>)}
+    </svg>
+  );
+}
+
+function BarChart({brand,neutral}){
+  const raw=[65,82,56,91,76,43,34], cols=[brand[400],brand[500],brand[600],brand[500],brand[400],brand[300],brand[200]], nms=["primary-400","primary-500","primary-600","primary-500","primary-400","primary-300","primary-200"];
+  return <svg viewBox="0 0 260 110" style={{width:"100%",display:"block"}}>{raw.map((v,ind)=>{const bh=(v/91)*74,x=8+ind*36,y=90-bh;return <rect key={ind} x={x} y={y} width={24} height={bh} fill={cols[ind]} rx="4" {...i(nms[ind], cols[ind])}/>})}</svg>;
+}
+
+function DonutChart({brand,status}){
+  return(
+    <div style={{display:"flex",alignItems:"center",gap:"14px"}}>
+      <svg viewBox="0 0 84 84" style={{width:"84px",flexShrink:0}}>
+        <circle cx="42" cy="42" r="34" fill="none" stroke={brand[500]} strokeWidth="13" strokeDasharray="90 213" strokeDashoffset="0" transform="rotate(-90 42 42)" {...i("primary-500", brand[500])}/>
+        <circle cx="42" cy="42" r="34" fill="none" stroke={brand[300]} strokeWidth="13" strokeDasharray="59 213" strokeDashoffset="-90" transform="rotate(-90 42 42)" {...i("primary-300", brand[300])}/>
+        <circle cx="42" cy="42" r="34" fill="none" stroke={status.success[400]} strokeWidth="13" strokeDasharray="38 213" strokeDashoffset="-149" transform="rotate(-90 42 42)" {...i("success-400", status.success[400])}/>
+        <circle cx="42" cy="42" r="34" fill="none" stroke={status.warning[400]} strokeWidth="13" strokeDasharray="25 213" strokeDashoffset="-187" transform="rotate(-90 42 42)" {...i("warning-400", status.warning[400])}/>
+      </svg>
+      <div style={{flex:1}}>
+        {[{l:"Přímo",c:brand[500]},{l:"Organika",c:brand[300]},{l:"Sítě",c:status.success[400]},{l:"Placené",c:status.warning[400]}].map(s=>(<div key={s.l} style={{display:"flex",alignItems:"center",gap:"8px",marginBottom:"6px"}}><div style={{width:"9px",height:"9px",borderRadius:"2px",backgroundColor:s.c}}/><span style={{fontSize:"13px",flex:1,color:"#64748b"}}>{s.l}</span></div>))}
+      </div>
+    </div>
+  );
+}
+
+function SparkLine({brand,positive=true}){
+  const color = positive?brand[500]:brand[400], name = positive?"success-500/primary-500":"error-400";
+  return <svg {...i(name, color)} viewBox="0 0 72 28" style={{width:"72px",height:"28px"}}><path d={positive?"M0,20 L14,15 L28,18 L42,10 L56,12 L72,2":"M0,2 L14,10 L28,8 L42,18 L56,15 L72,24"} fill="none" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+}
+
+function LogoBadge({logo, brandName, brand, neutral, size="md", logoSize=100, t}){
+  const sz = (size==="sm"?22:28) * (logoSize/100);
+  const fs = size==="sm"?14:16;
+  return(
+    <div style={{display:"flex",alignItems:"center",gap:10}}>
+      {logo?<img src={logo} style={{height:sz+"px",width:"auto",maxWidth:"180px",objectFit:"contain"}}/>:
+        <div {...i("primary-600", brand[600])} style={{width:sz+"px",height:sz+"px",borderRadius:sz*.3+"px",backgroundColor:brand[600],display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
+          <PIcon name="cube" weight={t.iconW} color="#fff" size={sz*0.6+"px"} />
+        </div>
+      }
+      <span {...i("textBase", t.textBase)} style={{fontWeight:t.headingW,fontSize:fs+"px",color:t.textBase,letterSpacing:"-.02em"}}>{brandName}</span>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   SPOLEČNÝ WRAPPER PRO AKORDEONY
+═══════════════════════════════════════════════════════════════════════════ */
+function CollapsibleSection({ icon, title, isOpen, onToggle, children, isDark }) {
+  return (
+    <div style={{backgroundColor:isDark?"#0f172a":"#fff",borderRadius:"24px",border:`1px solid ${isDark?"#1e293b":"#e2e8f0"}`,boxShadow:"0 4px 20px rgba(0,0,0,.03)",marginBottom:"24px", overflow:"hidden"}}>
+      <button onClick={onToggle} className="btn-anim" style={{width:"100%",display:"flex",alignItems:"center",justifyContent:"space-between",padding:"24px 32px",border:"none",backgroundColor:"transparent",cursor:"pointer",textAlign:"left"}}>
+        <div style={{display:"flex",alignItems:"center",gap:"12px"}}>
+          <span style={{fontSize:"22px"}}>{icon}</span><span style={{fontSize:"18px",fontWeight:800,color:isDark?"#fff":"#0f172a"}}>{title}</span>
+        </div>
+        <span style={{color:"#94a3b8",fontSize:"14px",transform:isOpen?"rotate(180deg)":"",display:"inline-block",transition:"transform .2s"}}>▼</span>
+      </button>
+      {isOpen && (
+        <div style={{padding:"0 32px 32px",borderTop:`1px solid ${isDark?"#1e293b":"#f1f5f9"}`, marginTop: "8px"}}>
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   ZÁLOŽKA MAPA WEBU (VIZUÁL STROMU) S MODALEM A FOREIGN OBJECTEM
+═══════════════════════════════════════════════════════════════════════════ */
+function SitemapPreview({ sitemap, brand, secondary, tertiary, neutral, status, t, appFontFamily, updateSitemapPage }) {
+    const [editingNodeId, setEditingNodeId] = useState(null);
+    const [zoom, setZoom] = useState(1);
+
+    const editingNode = sitemap.find(n => n.id === editingNodeId);
+    const homeNode = sitemap.find(p => p.isHome) || sitemap[0];
+    const childNodes = sitemap.filter(p => p.id !== homeNode?.id);
+
+    const nodeW = 200;
+    const nodeH = 180;
+    const gapX = 40;
+    const gapY = 80;
+
+    const svgW = Math.max(800, childNodes.length * (nodeW + gapX) + gapX);
+    const svgH = 40 + nodeH + gapY + nodeH + 40;
+
+    const rootX = svgW / 2;
+    const rootY = 40;
+    const childY = rootY + nodeH + gapY;
+    const startX = (svgW - (childNodes.length * (nodeW + gapX) - gapX)) / 2;
+
+    const getLabelColors = (lbl) => {
+        switch(lbl) {
+            case 'core': return { bg: brand[500] };
+            case 'category': return { bg: secondary[500] };
+            case 'conversion': return { bg: status.success[500] };
+            case 'warning': return { bg: status.warning[500] };
+            case 'error': return { bg: status.error[500] };
+            case 'legal': return { bg: tertiary[500] };
+            default: return { bg: neutral[400] };
+        }
+    };
+
+    const renderNode = (node, cx, cy) => {
+        if (!node) return null;
+        const color = getLabelColors(node.label).bg;
+        return (
+            <foreignObject key={`fo-${node.id}`} x={cx - nodeW/2} y={cy} width={nodeW} height={nodeH}>
+                <div
+                    onClick={() => setEditingNodeId(node.id)}
+                    className="sitemap-node cursor-pointer"
+                    style={{
+                        width: '100%', height: '100%',
+                        backgroundColor: t.bgBase,
+                        border: `2px solid ${t.border}`,
+                        borderRadius: '16px',
+                        padding: '16px',
+                        boxSizing: 'border-box',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        overflow: 'hidden',
+                        fontFamily: appFontFamily && appFontFamily.trim() !== "" ? `'${appFontFamily.trim()}', sans-serif` : "sans-serif",
+                    }}
+                >
+                    <div style={{height: '6px', backgroundColor: color, borderRadius: '4px', marginBottom: '12px', flexShrink: 0}} />
+                    <div style={{fontWeight: t.headingW, fontSize: '15px', color: t.textBase, marginBottom: '8px', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden'}}>{node.title}</div>
+                    <div style={{fontWeight: t.bodyW, fontSize: '13px', color: t.textMuted, display: '-webkit-box', WebkitLineClamp: 6, WebkitBoxOrient: 'vertical', overflow: 'hidden', whiteSpace: 'pre-wrap', lineHeight: 1.5}}>{node.desc}</div>
+                </div>
+            </foreignObject>
+        );
+    };
+
+    return (
+        <div {...i("bgAlt", t.bgAlt)} style={{padding: "24px", backgroundColor: t.bgAlt, position: "relative", display: "flex", flexDirection: "column"}}>
+
+            {/* Ovládání Lupy */}
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', zIndex: 10 }}>
+                <button onClick={() => setZoom(z => Math.min(z + 0.2, 2))} className="btn-anim" style={{padding: '8px 12px', borderRadius: '8px', background: t.bgBase, color: t.textBase, border: `1px solid ${t.border}`, fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '6px'}}><PIcon name="plus" size="16px" weight="bold"/> Přiblížit</button>
+                <button onClick={() => setZoom(z => Math.max(z - 0.2, 0.4))} className="btn-anim" style={{padding: '8px 12px', borderRadius: '8px', background: t.bgBase, color: t.textBase, border: `1px solid ${t.border}`, fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '6px'}}><PIcon name="minus" size="16px" weight="bold"/> Oddálit</button>
+                <button onClick={() => setZoom(1)} className="btn-anim" style={{padding: '8px 12px', borderRadius: '8px', background: t.bgBase, color: t.textBase, border: `1px solid ${t.border}`, fontWeight: t.uiW, fontSize: '13px'}}>Reset</button>
+            </div>
+
+            <div style={{ width: '100%', overflowX: 'auto', overflowY: 'hidden', backgroundColor: t.bgBase, borderRadius: "16px", border: `1px solid ${t.borderAlt}`, boxShadow: "0 4px 20px rgba(0,0,0,0.05)" }}>
+                <div style={{ minWidth: 'max-content', display: 'flex', justifyContent: 'center', padding: '40px' }}>
+                    <div style={{ transform: `scale(${zoom})`, transformOrigin: 'top center', transition: 'transform 0.2s ease' }}>
+                        <svg width={svgW} height={svgH} viewBox={`0 0 ${svgW} ${svgH}`} style={{maxWidth: 'none', display: 'block'}}>
+                            <g>
+                                {/* Spojnice */}
+                                {homeNode && childNodes.map((child, i) => {
+                                    const cx = startX + i * (nodeW + gapX) + nodeW / 2;
+                                    return (
+                                        <path key={`line-${child.id}`} d={`M ${rootX} ${rootY + nodeH} v ${gapY/2} H ${cx} v ${gapY/2}`} fill="none" stroke={t.border} strokeWidth="2" strokeLinejoin="round" />
+                                    );
+                                })}
+
+                                {/* Uzly */}
+                                {renderNode(homeNode, rootX, rootY)}
+                                {childNodes.map((child, i) => {
+                                    const cx = startX + i * (nodeW + gapX) + nodeW / 2;
+                                    return renderNode(child, cx, childY);
+                                })}
+                            </g>
+                        </svg>
+                    </div>
+                </div>
+            </div>
+
+            {/* Modal pro editaci textů mapy */}
+            {editingNodeId && editingNode && (
+                <div style={{position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 100000, display: 'flex', alignItems: 'center', justifyContent: 'center'}}>
+                    <div style={{backgroundColor: t.bgBase, padding: '32px', borderRadius: '24px', width: '400px', border: `1px solid ${t.border}`, boxShadow: '0 25px 50px rgba(0,0,0,0.25)', display: 'flex', flexDirection: 'column', gap: '16px', fontFamily: appFontFamily && appFontFamily.trim() !== "" ? `'${appFontFamily.trim()}', sans-serif` : "sans-serif"}}>
+                        <h3 style={{margin: 0, fontSize: '20px', fontWeight: t.headingW, color: t.textBase}}>Upravit stránku</h3>
+
+                        <div>
+                            <label style={{display: 'block', fontSize: '13px', fontWeight: t.uiW, color: t.textMuted, marginBottom: '6px'}}>Název stránky</label>
+                            <input
+                                value={editingNode.title}
+                                onChange={e => updateSitemapPage(editingNode.id, 'title', e.target.value)}
+                                style={{width: '100%', padding: '12px 16px', borderRadius: '10px', border: `1px solid ${t.border}`, background: t.bgAlt, color: t.textBase, fontSize: '15px', fontWeight: t.uiW, outline: 'none'}}
+                            />
+                        </div>
+
+                        <div>
+                            <label style={{display: 'block', fontSize: '13px', fontWeight: t.uiW, color: t.textMuted, marginBottom: '6px'}}>Popis stránky</label>
+                            <textarea
+                                value={editingNode.desc}
+                                onChange={e => updateSitemapPage(editingNode.id, 'desc', e.target.value)}
+                                rows={6}
+                                style={{width: '100%', padding: '12px 16px', borderRadius: '10px', border: `1px solid ${t.border}`, background: t.bgAlt, color: t.textBase, fontSize: '14px', fontWeight: t.bodyW, outline: 'none', resize: 'none', lineHeight: 1.5}}
+                            />
+                        </div>
+
+                        <button onClick={() => setEditingNodeId(null)} className="btn-anim" style={{padding: '14px', borderRadius: '12px', background: brand[600], color: ink(brand[600]), border: 'none', fontSize: '16px', fontWeight: t.headingW, marginTop: '8px', cursor: 'pointer'}}>Uložit a zavřít</button>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   ZÁLOŽKA KOMPONENTY
+═══════════════════════════════════════════════════════════════════════════ */
+function ComponentPreview({ brand: b, secondary: sec, tertiary: ter, neutral: n, status: st, t }) {
+  const WidgetBox = ({ title, children, minW = "300px", relative=false }) => (
+    <div {...i("bgBase", t.bgBase)} style={{ flex: `1 1 ${minW}`, backgroundColor: t.bgBase, border: `1px solid ${t.borderAlt}`, borderRadius: "16px", padding: "24px", position: relative ? 'relative' : 'static' }}>
+      <div {...i("textMuted", t.textMuted)} style={{ fontSize: "12px", fontWeight: t.uiW, color: t.textMuted, marginBottom: "20px", textTransform: "uppercase", letterSpacing: "0.05em" }}>{title}</div>
+      {children}
+    </div>
+  );
+
+  return (
+    <div {...i("bgAlt", t.bgAlt)} style={{padding:"24px", backgroundColor:t.bgAlt, display:"flex", flexDirection:"column", gap:"24px"}}>
+
+        {/* AKCE A OVLÁDACÍ PRVKY */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px' }}>
+            <WidgetBox title="Stavy tlačítek (Default, Hover, Active, Disabled)" t={t}>
+                <div style={{display:"grid", gridTemplateColumns:"repeat(4, 1fr)", gap:"16px", alignItems:"center", textAlign:"center"}}>
+                    <span style={{fontSize:"12px", fontWeight:t.bodyW, color:t.textMuted}}>Výchozí</span><span style={{fontSize:"12px", fontWeight:t.bodyW, color:t.textMuted}}>Hover</span>
+                    <span style={{fontSize:"12px", fontWeight:t.bodyW, color:t.textMuted}}>Active</span><span style={{fontSize:"12px", fontWeight:t.bodyW, color:t.textMuted}}>Disabled</span>
+                    <button className="btn-anim" {...i("primary-600", b[600])} style={{padding:"10px", borderRadius:"8px", border:"none", backgroundColor:b[600], color:ink(b[600]), fontWeight:t.uiW, display:"flex", justifyContent:"center", gap:"6px", alignItems:"center"}}><PIcon name="paper-plane-right" weight={t.iconW} /> Primary</button>
+                    <button className="btn-anim" {...i("primary-500", b[500])} style={{padding:"10px", borderRadius:"8px", border:"none", backgroundColor:b[500], color:ink(b[500]), fontWeight:t.uiW, transform: 'translateY(-1px)', boxShadow: '0 4px 10px rgba(0,0,0,0.1)'}}>Primary</button>
+                    <button className="btn-anim" {...i("primary-700", b[700])} style={{padding:"10px", borderRadius:"8px", border:"none", backgroundColor:b[700], color:ink(b[700]), fontWeight:t.uiW, transform: 'translateY(1px)'}}>Primary</button>
+                    <button {...i("primary-600", b[600])} style={{padding:"10px", borderRadius:"8px", border:"none", backgroundColor:b[600], color:ink(b[600]), fontWeight:t.uiW, opacity: 0.5, cursor: 'not-allowed'}}>Primary</button>
+                    <button className="btn-anim" {...i("border", t.border)} style={{padding:"10px", borderRadius:"8px", border:`1px solid ${t.border}`, backgroundColor:"transparent", color:t.textBase, fontWeight:t.uiW}}>Outline</button>
+                    <button className="btn-anim" {...i("bgAlt", t.bgAlt)} style={{padding:"10px", borderRadius:"8px", border:`1px solid ${t.border}`, backgroundColor:t.bgAlt, color:t.textBase, fontWeight:t.uiW}}>Outline</button>
+                    <button className="btn-anim" {...i("borderAlt", t.borderAlt)} style={{padding:"10px", borderRadius:"8px", border:`1px solid ${t.borderAlt}`, backgroundColor:t.borderAlt, color:t.textBase, fontWeight:t.uiW}}>Outline</button>
+                    <button {...i("border", t.border)} style={{padding:"10px", borderRadius:"8px", border:`1px solid ${t.border}`, backgroundColor:"transparent", color:t.textBase, fontWeight:t.uiW, opacity: 0.5, cursor: 'not-allowed'}}>Outline</button>
+                </div>
+            </WidgetBox>
+            <WidgetBox title="Přepínače (Checkbox, Radio, Switch)" t={t} minW="250px">
+                <div style={{display:"flex", flexDirection:"column", gap:"20px"}}>
+                    <div style={{display:"flex", gap:"24px"}}><InteractiveCheckbox b={b} t={t} /><InteractiveRadio b={b} t={t} /><InteractiveToggle b={b} t={t} /></div>
+                    <div style={{display:"flex", gap:"24px", opacity: 0.5, pointerEvents: 'none'}}><InteractiveCheckbox b={n} t={t} /><InteractiveRadio b={n} t={t} /><InteractiveToggle b={n} t={t} /><span style={{fontSize: '12px', fontWeight:t.bodyW, color: t.textMuted, alignSelf: 'center'}}>(Disabled)</span></div>
+                </div>
+            </WidgetBox>
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px' }}>
+            <WidgetBox title="Vstupy (Input, Textarea, Search, Slider)" t={t} minW="400px">
+                <div style={{display:"grid", gridTemplateColumns:"1fr 1fr", gap:"16px"}}>
+                    <div><label style={{fontSize:"13px", fontWeight:t.uiW, color:t.textBase, marginBottom:"6px", display:"block"}}>Běžný vstup</label><input type="text" placeholder="Zadejte text..." {...i("border", t.border)} style={{width: '100%', padding: '10px 14px', borderRadius: 8, border: `1px solid ${t.border}`, background: t.bgBase, color: t.textBase, outline: 'none', fontSize: '14px', fontWeight:t.bodyW, transition: 'border 0.2s'}} onFocus={e=>e.target.style.borderColor=b[500]} onBlur={e=>e.target.style.borderColor=t.border} /></div>
+                    <div><label style={{fontSize:"13px", fontWeight:t.uiW, color:t.textBase, marginBottom:"6px", display:"block"}}>Vyhledávání (Search)</label><div style={{position: 'relative'}}><PIcon name="magnifying-glass" weight={t.iconW} color={t.textMuted} style={{position: 'absolute', left: 12, top: 12, fontSize: '18px'}} /><input placeholder="Hledat cokoliv..." {...i("border", t.border)} style={{width: '100%', padding: '10px 12px 10px 38px', borderRadius: 8, border: `1px solid ${t.border}`, background: t.bgBase, color: t.textBase, outline: 'none', fontSize: '14px', fontWeight:t.bodyW}} /></div></div>
+                    <div><label style={{fontSize:"13px", fontWeight:t.uiW, color:t.textBase, marginBottom:"6px", display:"block"}}>Textová oblast (Textarea)</label><textarea placeholder="Napište nám zprávu..." rows="2" {...i("border", t.border)} style={{width: '100%', padding: '10px 14px', borderRadius: 8, border: `1px solid ${t.border}`, background: t.bgBase, color: t.textBase, outline: 'none', fontSize: '14px', fontWeight:t.bodyW, resize:'none'}}></textarea></div>
+                    <div><label style={{fontSize:"13px", fontWeight:t.uiW, color:t.textBase, marginBottom:"6px", display:"block"}}>Rozsah (Slider)</label><div style={{display:"flex", alignItems:"center", gap:"12px", height: '40px'}}><input type="range" min="0" max="100" defaultValue="40" style={{width: '100%', cursor: 'pointer', accentColor: b[500]}} /></div></div>
+                </div>
+            </WidgetBox>
+            <WidgetBox title="Formulář, Validace & File Upload" t={t}>
+                <div style={{display:"flex", flexDirection:"column", gap:"16px"}}>
+                    <div>
+                        <label {...i("textBase", t.textBase)} style={{fontSize:"13px", fontWeight:t.uiW, color:t.textBase, marginBottom:"6px", display:"block"}}>Uživatelské jméno (Success)</label>
+                        <div style={{position: 'relative'}}>
+                            <input type="text" value="jan_novak" readOnly {...i("success-500", st.success[500])} style={{width: '100%', padding: '10px 14px', borderRadius: 8, border: `2px solid ${st.success[500]}`, background: t.bgBase, color: t.textBase, outline: 'none', fontSize: '14px', fontWeight:t.bodyW}} />
+                            <PIcon name="check-circle" weight="fill" color={st.success[500]} style={{position: 'absolute', right: 12, top: 12, fontSize: '18px'}} />
+                        </div>
+                        <div {...i("success-600", st.success[600])} style={{fontSize:"13px", color:st.success[t.isDark?400:600], marginTop:"6px", fontWeight: t.bodyW}}>Toto jméno je k dispozici.</div>
+                    </div>
+                    <div>
+                        <label {...i("textBase", t.textBase)} style={{fontSize:"13px", fontWeight:t.uiW, color:t.textBase, marginBottom:"6px", display:"block"}}>Heslo (Error)</label>
+                        <div style={{position: 'relative'}}>
+                            <input type="password" value="heslo" readOnly {...i("error-500", st.error[500])} style={{width: '100%', padding: '10px 14px', borderRadius: 8, border: `2px solid ${st.error[500]}`, background: t.bgBase, color: t.textBase, outline: 'none', fontSize: '14px', fontWeight:t.bodyW}} />
+                            <PIcon name="warning-circle" weight="fill" color={st.error[500]} style={{position: 'absolute', right: 12, top: 12, fontSize: '18px'}} />
+                        </div>
+                        <div {...i("error-600", st.error[600])} style={{fontSize:"13px", color:st.error[t.isDark?400:600], marginTop:"6px", fontWeight: t.bodyW}}>Heslo musí mít alespoň 8 znaků.</div>
+                    </div>
+                    <div className="btn-anim" {...i("border (dashed)", t.border)} style={{border:`2px dashed ${t.border}`, borderRadius:"10px", padding:"16px", textAlign:"center", fontSize:"14px", fontWeight:t.uiW, color:t.textBase, backgroundColor: t.bgAlt, display:"flex", alignItems:"center", justifyContent:"center", gap:"8px"}}><PIcon name="cloud-arrow-up" weight={t.iconW} size="20px" /> Nahrát soubor (File upload)</div>
+                </div>
+            </WidgetBox>
+        </div>
+
+        {/* ZOBRAZENÍ DAT & NAVIGACE */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px' }}>
+            <WidgetBox title="Datové pohledy (Card, List, Table, Avatar)" t={t}>
+                <div {...i("bgAlt", t.bgAlt)} style={{display:"flex", gap:"20px", backgroundColor:t.bgAlt, padding:"16px", borderRadius:"12px"}}>
+                    <div {...i("border", t.border)} style={{width:"180px", border:`1px solid ${t.border}`, borderRadius:"12px", overflow:"hidden", backgroundColor:t.bgBase, boxShadow: "0 4px 10px rgba(0,0,0,0.05)"}}>
+                        <div {...i("neutral-200", n[200])} style={{height:"90px", backgroundColor:t.isDark?n[800]:n[200], display:"flex", alignItems:"center", justifyContent:"center"}}><PIcon name="image" weight={t.iconW} color={t.isDark?n[600]:n[400]} size="32px" /></div>
+                        <div style={{padding:"16px"}}><div {...i("textBase", t.textBase)} style={{fontSize:"16px", fontWeight:t.uiW, color:t.textBase, marginBottom:"6px"}}>Karta produktu</div><div {...i("textMuted", t.textMuted)} style={{fontSize:"13px", fontWeight:t.bodyW, color:t.textMuted, lineHeight:1.5}}>Toto je ukázka moderní komponenty Card.</div></div>
+                    </div>
+                    <div style={{flex:1, display:"flex", flexDirection:"column", gap:"16px"}}>
+                        <div style={{display: 'flex', alignItems: 'center', gap: '12px'}}>
+                            <div style={{width: 40, height: 40, borderRadius: '50%', backgroundColor: ter[500], color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: t.uiW}}>JD</div>
+                            <div style={{flex: 1}}><div style={{fontSize: '14px', fontWeight: t.uiW, color: t.textBase}}>Jan Dočkal (Avatar)</div><div style={{fontSize: '12px', fontWeight: t.bodyW, color: t.textMuted}}>jan@firma.cz</div></div>
+                        </div>
+                        <div {...i("border", t.border)} style={{border:`1px solid ${t.border}`, borderRadius:"8px", overflow:"hidden"}}>
+                            <div {...i("neutral-100", n[100])} style={{display:"flex", backgroundColor:t.isDark?n[800]:n[100], padding:"10px 12px", fontSize:"13px", fontWeight:t.uiW, color:t.textBase}}><div style={{flex:1}}>Stav</div><div style={{flex:2}}>Položka (Table)</div></div>
+                            <div {...i("border", t.border)} style={{display:"flex", alignItems: 'center', padding:"10px 12px", fontSize:"13px", fontWeight:t.bodyW, color:t.textMuted, borderTop:`1px solid ${t.border}`}}><div style={{flex:1}}><PIcon name="check-circle" weight="fill" color={st.success[500]} size="16px" /></div><div style={{flex:2}}>Faktura 001</div></div>
+                            <div {...i("border", t.border)} style={{display:"flex", alignItems: 'center', padding:"10px 12px", fontSize:"13px", fontWeight:t.bodyW, color:t.textMuted, borderTop:`1px solid ${t.border}`}}><div style={{flex:1}}><PIcon name="clock" weight="fill" color={st.warning[500]} size="16px" /></div><div style={{flex:2}}>Faktura 002</div></div>
+                        </div>
+                    </div>
+                </div>
+            </WidgetBox>
+            <WidgetBox title="Navigace (Tabs, Breadcrumbs, Pagination, Accordion)" t={t}>
+                <div style={{display:"flex", flexDirection:"column", gap:"24px"}}>
+                    <InteractiveTabs b={b} t={t} />
+                    <div style={{display:"flex", justifyContent:"space-between", alignItems:"center"}}>
+                        <div {...i("textMuted", t.textMuted)} style={{fontSize:"14px", color:t.textMuted, fontWeight: t.bodyW, display:"flex", alignItems:"center", gap:"6px"}}>
+                            <PIcon name="house" weight={t.iconW} size="16px" /> <PIcon name="caret-right" weight={t.iconW} size="12px" /> Kategorie <PIcon name="caret-right" weight={t.iconW} size="12px" /> <span {...i("textBase", t.textBase)} style={{color:t.textBase, fontWeight:t.uiW}}>Detail</span>
+                        </div>
+                        <div style={{display:"flex", gap:"6px"}}>
+                            <div className="btn-anim" {...i("border", t.border)} style={{width:32, height:32, borderRadius:6, border:`1px solid ${t.border}`, display:'flex', alignItems:'center', justifyContent:'center', color:t.textMuted}}><PIcon name="caret-left" weight={t.iconW} /></div>
+                            <div className="btn-anim" {...i("primary-500", b[500])} style={{width:32, height:32, borderRadius:6, backgroundColor:b[500], color:ink(b[500]), display:'flex', alignItems:'center', justifyContent:'center', fontSize:'14px', fontWeight:t.uiW}}>1</div>
+                            <div className="btn-anim" {...i("border", t.border)} style={{width:32, height:32, borderRadius:6, border:`1px solid ${t.border}`, display:'flex', alignItems:'center', justifyContent:'center', fontSize:'14px', color:t.textBase, fontWeight:t.uiW}}>2</div>
+                            <div className="btn-anim" {...i("border", t.border)} style={{width:32, height:32, borderRadius:6, border:`1px solid ${t.border}`, display:'flex', alignItems:'center', justifyContent:'center', color:t.textMuted}}><PIcon name="caret-right" weight={t.iconW} /></div>
+                        </div>
+                    </div>
+                    <InteractiveAccordion t={t} />
+                </div>
+            </WidgetBox>
+        </div>
+
+        {/* OVERLAYS & PŘEKRYVY */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px' }}>
+            <WidgetBox title="Překryvy a Menu (Modal, Popover, Tooltip, Select)" t={t} relative>
+                <div style={{display:"flex", gap:"24px", alignItems:"flex-start"}}>
+                    <div style={{flex: 1, display: 'flex', flexDirection: 'column', gap: '16px', alignItems: 'flex-start'}}><InteractiveModal b={b} n={n} st={st} t={t} /><InteractivePopover t={t} /></div>
+                    <div style={{flex: 1, display: 'flex', flexDirection: 'column', gap: '16px', alignItems: 'flex-start'}}>
+                        <InteractiveTooltip b={b} n={n} t={t} />
+                        <div style={{position: 'relative', width: '100%'}}>
+                            <select {...i("border", t.border)} style={{width: '100%', padding: '10px 14px', borderRadius: 8, border: `1px solid ${t.border}`, background: t.bgBase, color: t.textBase, outline: 'none', fontSize: '14px', fontWeight:t.uiW, appearance: 'none'}}><option>Výběr (Select)</option></select>
+                            <PIcon name="caret-down" weight={t.iconW} color={t.textMuted} style={{position: 'absolute', right: 12, top: 12, fontSize: '16px', pointerEvents: 'none'}} />
+                        </div>
+                    </div>
+                </div>
+            </WidgetBox>
+
+            <WidgetBox title="Zpětná vazba & Tagy (Notification, Badge, Skeleton)" t={t}>
+                <div style={{display:"flex", flexDirection:"column", gap:"24px"}}>
+                    <InteractiveToast sec={sec} st={st} t={t} />
+                    <div style={{display:"flex", alignItems:"center", gap:"16px", flexWrap:"wrap"}}>
+                        <span {...i("success-100", st.success[100])} style={{padding:"6px 12px", borderRadius:"6px", backgroundColor:st.success[t.isDark?900:100], color:st.success[t.isDark?300:700], fontSize:"13px", fontWeight:t.uiW, display:"flex", alignItems:"center", gap:"6px"}}><PIcon name="check" weight={t.iconW} /> Success</span>
+                        <span {...i("warning-100", st.warning[100])} style={{padding:"6px 12px", borderRadius:"6px", backgroundColor:st.warning[t.isDark?900:100], color:st.warning[t.isDark?300:800], fontSize:"13px", fontWeight:t.uiW, display:"flex", alignItems:"center", gap:"6px"}}><PIcon name="warning" weight={t.iconW} /> Warning</span>
+                        <span className="btn-anim" {...i("bgAlt", t.bgAlt)} style={{padding:"4px 12px", borderRadius:"999px", border:`1px solid ${t.borderAlt}`, backgroundColor:t.bgAlt, color:t.textMuted, fontSize:"13px", display:"flex", alignItems:"center", gap:"6px", fontWeight: t.bodyW}}>Kategorie Tag <PIcon name="x" weight="bold" /></span>
+                    </div>
+                    <div style={{display:"flex", flexDirection:"column", gap:"16px"}}>
+                        <div style={{display:"flex", alignItems:"center", gap:"12px"}}>
+                            <span {...i("textMuted", t.textMuted)} style={{fontSize:"13px", fontWeight:t.bodyW, color:t.textMuted, width:"90px"}}>Progress bar</span>
+                            <div {...i("neutral-100", n[100])} style={{height: 10, borderRadius: 5, backgroundColor: t.isDark?n[800]:n[100], flex:1}}><div {...i("primary-500", b[500])} style={{height: 10, borderRadius: 5, backgroundColor: b[500], width: '75%'}}></div></div>
+                        </div>
+                        <div style={{display:"flex", alignItems:"center", gap:"12px"}}>
+                            <span {...i("textMuted", t.textMuted)} style={{fontSize:"13px", fontWeight:t.bodyW, color:t.textMuted, width:"90px"}}>Skeleton Loader</span>
+                            <div style={{flex:1, display:"flex", gap:"12px", alignItems:"center"}}>
+                                <div {...i("neutral-100", n[100])} style={{width:"40px", height:"40px", borderRadius:"50%", backgroundColor:t.isDark?n[800]:n[100], opacity:0.7}}></div>
+                                <div style={{flex:1, display:"flex", flexDirection:"column", gap:"8px"}}><div {...i("neutral-100", n[100])} style={{height: 12, borderRadius: 6, backgroundColor: t.isDark?n[800]:n[100], width: '90%', opacity:0.7}}></div><div {...i("neutral-100", n[100])} style={{height: 12, borderRadius: 6, backgroundColor: t.isDark?n[800]:n[100], width: '60%', opacity:0.7}}></div></div>
+                            </div>
+                        </div>
+                        <div style={{display:"flex", alignItems:"center", gap:"12px", marginTop:"4px"}}>
+                            <span {...i("textMuted", t.textMuted)} style={{fontSize:"13px", fontWeight:t.bodyW, color:t.textMuted, width:"90px"}}>Divider</span>
+                            <div {...i("border", t.border)} style={{flex:1, height:"1px", backgroundColor:t.border}}></div>
+                        </div>
+                    </div>
+                </div>
+            </WidgetBox>
+        </div>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   PREVIEW IKON
+═══════════════════════════════════════════════════════════════════════════ */
+function IconsPreview({ brand: b, secondary: sec, tertiary: ter, neutral: n, status: st, t }) {
+  const iconList = [
+    "house", "magnifying-glass", "user", "bell", "gear", "envelope", "calendar-blank", "chat-circle",
+    "heart", "star", "camera", "trash", "pencil-simple", "folder", "shopping-cart", "credit-card",
+    "check-circle", "x-circle", "info", "warning", "lightning", "lock-key", "shield-check", "eye"
+  ];
+  const IconGroup = ({ title, colorScale, colorName, items }) => (
+    <div {...i("bgBase", t.bgBase)} style={{ flex: 1, minWidth: "250px", backgroundColor: t.bgBase, border: `1px solid ${t.borderAlt}`, borderRadius: "16px", padding: "24px" }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: "20px" }}>
+          <div {...i("textMuted", t.textMuted)} style={{ fontSize: "12px", fontWeight: t.uiW, color: t.textMuted, textTransform: "uppercase", letterSpacing: "0.05em" }}>{title}</div>
+          <div {...i(colorName, colorScale[500])} style={{ fontSize: "11px", fontWeight: t.uiW, color: colorScale[500], backgroundColor: colorScale[t.isDark?900:50], padding: "4px 8px", borderRadius: "6px" }}>{colorName}</div>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(40px, 1fr))", gap: "16px" }}>
+        {items.map((name, idx) => (
+            <div key={idx} className="inspectable btn-anim" data-inspect-name={`${colorName} (${t.iconW})`} data-inspect-color={colorScale[t.isDark?400:600]} style={{ display: "flex", alignItems: "center", justifyContent: "center", width: "40px", height: "40px", borderRadius: "10px", backgroundColor: t.bgAlt, color: colorScale[t.isDark?400:600] }}>
+                <PIcon name={name} weight={t.iconW} size="24px" />
+            </div>
+        ))}
+      </div>
+    </div>
+  );
+
+  return (
+    <div {...i("bgAlt", t.bgAlt)} style={{padding:"24px", backgroundColor:t.bgAlt, display:"flex", flexDirection:"column", gap:"24px"}}>
+        <div style={{display: 'flex', flexWrap: 'wrap', gap: '16px'}}>
+            <IconGroup title="Neutrální ikony" colorScale={n} colorName="neutral" items={iconList.slice(0, 12)} />
+            <IconGroup title="Primární ikony" colorScale={b} colorName="primary" items={iconList.slice(12, 24)} />
+        </div>
+        <div style={{display: 'flex', flexWrap: 'wrap', gap: '16px'}}>
+            <IconGroup title="Úspěch (Success)" colorScale={st.success} colorName="success" items={["check-circle", "check", "thumbs-up", "shield-check", "trend-up", "smiley"]} />
+            <IconGroup title="Varování (Warning)" colorScale={st.warning} colorName="warning" items={["warning", "warning-circle", "bell-ringing", "clock", "lightning", "star"]} />
+            <IconGroup title="Chyba (Error)" colorScale={st.error} colorName="error" items={["x-circle", "x", "trash", "warning-octagon", "prohibit", "shield-warning"]} />
+        </div>
+    </div>
+  )
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   PREVIEW REKLAMA (VIZITKY A MERCH)
+═══════════════════════════════════════════════════════════════════════════ */
+function AdsPreview({ brand: b, secondary: sec, neutral: n, logo, content: c, t }) {
+  const WidgetBox = ({ title, children }) => (
+    <div {...i("bgBase", t.bgBase)} style={{ backgroundColor: t.bgBase, border: `1px solid ${t.borderAlt}`, borderRadius: "16px", padding: "24px", display: "flex", flexDirection: "column" }}>
+      <div {...i("textMuted", t.textMuted)} style={{ fontSize: "12px", fontWeight: t.uiW, color: t.textMuted, marginBottom: "20px", textTransform: "uppercase", letterSpacing: "0.05em" }}>{title}</div>
+      <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: t.bgAlt, borderRadius: "12px", padding: "20px" }}>
+        {children}
+      </div>
+    </div>
+  );
+
+  const adNameStr = c.adName || "Jan Novák";
+  const adRoleStr = c.adRole || "Product Designer";
+  const emailPrefix = (c.adName || "jan").split(' ')[0].toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
+  const emailDomain = (c.brandName || "firma").toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  return (
+    <div {...i("bgAlt", t.bgAlt)} style={{padding:"24px", backgroundColor:t.bgAlt, display:"flex", flexDirection:"column", gap:"24px"}}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(400px, 1fr))', gap: '16px' }}>
+
+            <WidgetBox title="Vizitka (Přední strana)" t={t}>
+                <svg viewBox="0 0 520 300" style={{width: '100%', height: 'auto', maxWidth: '520px', filter: 'drop-shadow(0 10px 15px rgba(0,0,0,0.1))'}}>
+                  <defs>
+                    <pattern id="hatch-bc-f" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                      <line x1="0" y1="0" x2="0" y2="12" stroke={t.isDark ? n[800] : "#e5e5e5"} strokeWidth="4"/>
+                    </pattern>
+                  </defs>
+                  <rect width="100%" height="100%" fill="url(#hatch-bc-f)"/>
+                  <rect x="16" y="16" width="500" height="280" rx="16" fill="#000" opacity={t.isDark ? 0.3 : 0.06}/>
+                  <rect x="10" y="10" width="500" height="280" rx="16" fill={t.bgBase} stroke={t.border}/>
+
+                  {logo ? (
+                     <image href={logo} x="34" y="34" width="52" height="52" preserveAspectRatio="xMidYMid meet" />
+                  ) : (
+                     <g>
+                       <circle cx="60" cy="60" r="26" fill={b[600]}/>
+                       <text x="60" y="60" dy="0.35em" textAnchor="middle" fontSize="24" fontFamily="inherit" fill="white" fontWeight={t.headingW}>
+                         {c.brandName ? c.brandName.charAt(0) : "A"}
+                       </text>
+                     </g>
+                  )}
+
+                  <text x="40" y="140" fontSize="28" fontFamily="inherit" fill={t.textBase} fontWeight={t.headingW}>{adNameStr}</text>
+                  <text x="40" y="170" fontSize="16" fontFamily="inherit" fill={t.textMuted} fontWeight={t.bodyW}>{adRoleStr}</text>
+                  <line x1="40" y1="190" x2="480" y2="190" stroke={t.border}/>
+                  <text x="40" y="220" fontSize="14" fontFamily="inherit" fill={t.textBase} fontWeight={t.bodyW}>{emailPrefix}@{emailDomain}.cz</text>
+                  <text x="40" y="240" fontSize="14" fontFamily="inherit" fill={t.textBase} fontWeight={t.bodyW}>+420 777 123 456</text>
+                  <text x="40" y="260" fontSize="14" fontFamily="inherit" fill={t.textBase} fontWeight={t.bodyW}>www.{emailDomain}.cz</text>
+                </svg>
+            </WidgetBox>
+
+            <WidgetBox title="Vizitka (Zadní strana)" t={t}>
+                <svg viewBox="0 0 520 300" style={{width: '100%', height: 'auto', maxWidth: '520px', filter: 'drop-shadow(0 10px 15px rgba(0,0,0,0.1))'}}>
+                  <defs>
+                    <pattern id="hatch-bc-b" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                      <line x1="0" y1="0" x2="0" y2="12" stroke={t.isDark ? n[800] : "#e5e5e5"} strokeWidth="4"/>
+                    </pattern>
+                  </defs>
+                  <rect width="100%" height="100%" fill="url(#hatch-bc-b)"/>
+                  <rect x="16" y="16" width="500" height="280" rx="16" fill="#000" opacity={t.isDark ? 0.3 : 0.06}/>
+                  <rect x="10" y="10" width="500" height="280" rx="16" fill={b[600]}/>
+
+                  {logo ? (
+                     <image href={logo} x="212" y="102" width="96" height="96" preserveAspectRatio="xMidYMid meet" opacity="0.9" />
+                  ) : (
+                     <g>
+                       <circle cx="260" cy="150" r="48" fill="white" opacity="0.15"/>
+                       <text x="260" y="150" dy="0.35em" textAnchor="middle" fontSize="48" fontFamily="inherit" fill="white" fontWeight={t.headingW}>
+                         {c.brandName ? c.brandName.charAt(0) : "A"}
+                       </text>
+                     </g>
+                  )}
+                </svg>
+            </WidgetBox>
+
+            <WidgetBox title="Tričko / Merch" t={t}>
+                <svg viewBox="0 0 420 420" style={{width: '100%', height: 'auto', maxWidth: '350px'}}>
+                  <defs>
+                    <pattern id="hatch-ts" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                      <line x1="0" y1="0" x2="0" y2="14" stroke={t.isDark ? n[800] : "#e5e5e5"} strokeWidth="5"/>
+                    </pattern>
+                    <filter id="shadow-ts" x="-20%" y="-20%" width="140%" height="140%">
+                      <feDropShadow dx="0" dy="8" stdDeviation="6" floodOpacity={t.isDark ? "0.5" : "0.2"}/>
+                    </filter>
+                  </defs>
+                  <rect width="100%" height="100%" fill="url(#hatch-ts)" rx="16"/>
+                  <g filter="url(#shadow-ts)">
+                    <path d="M120 120 L160 95 L185 120 L235 120 L260 95 L300 120 L340 165 L310 190 L290 175 L290 330 L130 330 L130 175 L110 190 L80 165 Z" fill={b[500]} stroke="rgba(0,0,0,0.12)" strokeWidth="2"/>
+                  </g>
+                  <path d="M185 120 Q210 145 235 120" fill="none" stroke="rgba(0,0,0,0.2)" strokeWidth="4"/>
+
+                  {logo ? (
+                     <image href={logo} x="178" y="168" width="64" height="64" preserveAspectRatio="xMidYMid meet" />
+                  ) : (
+                     <g>
+                       <circle cx="210" cy="200" r="32" fill="white"/>
+                       <text x="210" y="200" dy="0.35em" textAnchor="middle" fontSize="32" fontFamily="inherit" fontWeight={t.headingW} fill={b[500]}>
+                         {c.brandName ? c.brandName.charAt(0) : "A"}
+                       </text>
+                     </g>
+                  )}
+                </svg>
+            </WidgetBox>
+
+            <WidgetBox title="Social Media Banner (LinkedIn / Twitter)" t={t}>
+                <svg viewBox="0 0 1584 396" style={{width: '100%', height: 'auto', maxWidth: '100%', filter: 'drop-shadow(0 10px 15px rgba(0,0,0,0.1))'}}>
+                  <rect x="0" y="0" width="1584" height="396" fill={b[800]} rx="16"/>
+                  <rect x="50" y="48" width="300" height="300" rx="16" fill={t.bgBase} stroke="rgba(0,0,0,0.12)" strokeWidth="2"/>
+
+                  {logo ? (
+                     <image href={logo} x="90" y="88" width="220" height="220" preserveAspectRatio="xMidYMid meet" />
+                  ) : (
+                     <g>
+                       <circle cx="200" cy="198" r="80" fill={b[600]}/>
+                       <text x="200" y="198" dy="0.35em" textAnchor="middle" fontSize="80" fontFamily="inherit" fontWeight={t.headingW} fill={t.bgBase}>
+                         {c.brandName ? c.brandName.charAt(0) : "A"}
+                       </text>
+                     </g>
+                  )}
+
+                  <text x="967" y="180" textAnchor="middle" fontSize="80" fontFamily="inherit" fontWeight={t.headingW} fill="#ffffff">{c.brandName}</text>
+                  <text x="967" y="260" textAnchor="middle" fontSize="40" fontFamily="inherit" fill="#ffffff" opacity="0.8" fontWeight={t.bodyW}>{c.heroHeadline}</text>
+                </svg>
+            </WidgetBox>
+        </div>
+    </div>
+  )
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   PREVIEW WEBU
+═══════════════════════════════════════════════════════════════════════════ */
+function WebNavbar({ brand: b, secondary: sec, neutral: n, logo, logoSize, content: c, isMobile, t }) {
+  return (
+    <nav {...i("bgBase", t.bgBase)} style={{backgroundColor:t.bgBase,borderBottom:`1px solid ${t.borderAlt}`,padding:isMobile?"0 16px":"0 24px",height:"64px",display:"flex",alignItems:"center",gap:"22px"}}>
+      <LogoBadge logo={logo} brandName={c.brandName} brand={b} neutral={n} logoSize={logoSize} t={t} />
+      {!isMobile && (
+        <>
+          <div {...i("border", t.border)} style={{width:"1px",height:"22px",backgroundColor:t.border}}/>
+          {["Produkt","Ceník","Dokumentace"].map(l=><span key={l} className="btn-anim" {...i("textMuted", t.textMuted)} style={{fontSize:"15px",color:t.textMuted,fontWeight:t.uiW}}>{l}</span>)}
+        </>
+      )}
+      <div style={{flex:1}}/>
+      {!isMobile && <span className="btn-anim" {...i("textMuted", t.textMuted)} style={{fontSize:"15px",color:t.textMuted,fontWeight:t.uiW}}>Přihlásit</span>}
+      <button className="btn-anim" {...i("primary-600", b[600])} style={{backgroundColor:b[600],color:ink(b[600]),border:"none",borderRadius:"9px",padding:isMobile?"8px 14px":"10px 20px",fontSize:"14px",fontWeight:t.uiW}}>{c.ctaPrimary}</button>
+    </nav>
+  );
+}
+
+function WebHero({ brand: b, secondary: sec, neutral: n, status: st, content: c, isMobile, isDark, t }) {
+  let bgStyle = {};
+  if (c.heroBgType === 'solid') { bgStyle = { backgroundColor: c.heroBgSolid }; }
+  else if (c.heroBgType === 'image') {
+      const op = (c.heroBgOverlayOpacity || 70) / 100;
+      bgStyle = { backgroundImage: `linear-gradient(rgba(0,0,0,${op}), rgba(0,0,0,${op})), url("${c.heroBgImg}")`, backgroundSize: 'cover', backgroundPosition: c.heroBgImgPos || 'center' };
+  } else {
+      if (c.heroBgGrad === 'primary-sec') bgStyle = { background: `linear-gradient(135deg, ${b[800]} 0%, ${sec[600]} 100%)` };
+      else if (c.heroBgGrad === 'radial') bgStyle = { background: `radial-gradient(circle at center, ${b[600]} 0%, ${b[950]} 100%)` };
+      else bgStyle = { background: isDark ? `linear-gradient(140deg, ${b[950]} 0%, ${b[900]} 100%)` : `linear-gradient(140deg, ${b[950]} 0%, ${b[800]} 55%, ${b[700]} 100%)` };
+  }
+
+  return (
+    <div {...i("Hero Background", c.heroBgType === 'solid' ? c.heroBgSolid : b[800])} style={{...bgStyle, padding:isMobile?"48px 24px":"80px 40px",textAlign:"center",position:"relative",overflow:"hidden"}}>
+      {c.heroBgType !== 'image' && (<div style={{position:"absolute",top:"-80px",right:"-80px",width:"340px",height:"340px",borderRadius:"50%",background:`radial-gradient(circle, ${sec[600]} 0%, transparent 70%)`,opacity: isDark ? 0.15 : 0.25, pointerEvents:"none"}}/>)}
+      <div style={{position:"relative",zIndex:1,maxWidth:"700px",margin:"0 auto"}}>
+        <div className="btn-anim" {...i("primary-400 (alpha)", b[400])} style={{display:"inline-flex",alignItems:"center",gap:"8px",backgroundColor:alpha(b[400],.18),border:`1px solid ${alpha(b[300],.35)}`,borderRadius:"999px",padding:"5px 16px",marginBottom:"26px"}}>
+          <span {...i("primary-500", b[500])} style={{backgroundColor:b[500],borderRadius:"999px",padding:"2px 10px",fontSize:"12px",fontWeight:t.uiW,color:ink(b[500]), display:"flex", alignItems:"center", gap:"4px"}}><PIcon name="rocket-launch" weight="fill" /> NOVINKA</span>
+        </div>
+        <h1 style={{color:"#fff",fontSize:isMobile?"32px":"clamp(32px,5vw,56px)",fontWeight:t.headingW,lineHeight:1.1,margin:"0 0 20px",letterSpacing:"-.03em"}}>{c.heroHeadline}</h1>
+        <p {...i("primary-200", b[200])} style={{color:b[200],fontSize:isMobile?"16px":"clamp(16px,2.2vw,20px)",fontWeight:t.bodyW,lineHeight:1.7,margin:"0 auto 40px",maxWidth:"580px"}}>{c.heroSubtitle}</p>
+        <div style={{display:"flex",gap:"14px",justifyContent:"center",flexDirection:isMobile?"column":"row"}}>
+          <button className="btn-anim" {...i("primary-500", b[500])} style={{backgroundColor:b[500],color:ink(b[500]),border:"none",borderRadius:"11px",padding:"16px 32px",fontSize:"17px",fontWeight:t.uiW,boxShadow:`0 4px 22px ${alpha(b[500],.45)}`, display:"flex", alignItems:"center", justifyContent:"center", gap:"8px"}}>{c.ctaPrimary} <PIcon name="arrow-right" weight={t.iconW} /></button>
+          <button className="btn-anim" {...i("secondary-500", sec[500])} style={{backgroundColor:sec[500],color:ink(sec[500]),border:"none",borderRadius:"11px",padding:"16px 32px",fontSize:"17px",fontWeight:t.uiW}}>{c.ctaSecondary}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function WebStats({ neutral: n, status: st, content: c, isMobile, t }) {
+  const stats = [{l:c.stat1Label,v:c.stat1Value,d:"+12%"},{l:c.stat2Label,v:c.stat2Value,d:"+8.3%"},{l:c.stat3Label,v:c.stat3Value,d:"+21%"},{l:c.stat4Label,v:c.stat4Value,d:"↑ Měsíčně"}];
+  return (
+    <div {...i("bgBase", t.bgBase)} style={{backgroundColor:t.bgBase,borderBottom:`1px solid ${t.borderAlt}`,display:"grid",gridTemplateColumns:isMobile?"1fr 1fr":"repeat(4,1fr)"}}>
+      {stats.map((s,ind)=>(
+        <div key={ind} className="btn-anim" {...i("borderAlt", t.borderAlt)} style={{padding:"24px",borderRight:(!isMobile&&ind<3)||(isMobile&&ind%2===0)?`1px solid ${t.borderAlt}`:"none", borderBottom:isMobile&&ind<2?`1px solid ${t.borderAlt}`:"none"}}>
+          <div {...i("textMuted", t.textMuted)} style={{fontSize:"13px",color:t.textMuted,fontWeight:t.uiW,marginBottom:"6px"}}>{s.l}</div>
+          <div {...i("textBase", t.textBase)} style={{fontSize:"28px",fontWeight:t.headingW,color:t.textBase,letterSpacing:"-.02em",marginBottom:"4px"}}>{s.v}</div>
+          <div {...i("success-500", st.success[500])} style={{fontSize:"13px",color:st.success[500],fontWeight:t.uiW, display:"flex", alignItems:"center", gap:"4px"}}><PIcon name="trend-up" weight={t.iconW} /> {s.d}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function WebFeatures({ brand: b, secondary: sec, neutral: n, content: c, isMobile, t }) {
+  const feats = [{icon:"lightning",t:c.feature1,d:"Od základu optimalizováno pro rychlost."},{icon:"lock-key",t:c.feature2,d:"Zabezpečení na úrovni podniku s certifikací."},{icon:"users-three",t:c.feature3,d:"Spolupráce v reálném čase pro celé týmy."}];
+  return (
+    <div {...i("bgAlt", t.bgAlt)} style={{padding:isMobile?"48px 24px":"64px 40px",backgroundColor:t.bgAlt}}>
+      <div style={{textAlign:"center",marginBottom:"48px"}}>
+        <p {...i("primary-600", b[600])} style={{fontSize:"13px",fontWeight:t.uiW,color:b[600],textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:"12px"}}>Proč si nás týmy vybírají</p>
+        <h2 {...i("textBase", t.textBase)} style={{fontSize:"clamp(26px,3.5vw,38px)",fontWeight:t.headingW,color:t.textBase,letterSpacing:"-.02em"}}>Vše potřebné pro rychlý vývoj</h2>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:isMobile?"1fr":"repeat(3,1fr)",gap:"20px"}}>
+        {feats.map((f,ind)=>(
+          <div key={ind} className="btn-anim" {...i("bgBase", t.bgBase)} style={{backgroundColor:t.bgBase,borderRadius:"16px",padding:"28px",border:`1px solid ${t.border}`}}>
+            <div {...i("secondary-500 (alpha)", alpha(sec[500],0.15))} style={{width:"52px",height:"52px",borderRadius:"14px",backgroundColor:alpha(sec[500],0.15),display:"flex",alignItems:"center",justifyContent:"center",fontSize:"26px",marginBottom:"20px", color:sec[600]}}><PIcon name={f.icon} weight={t.iconW} /></div>
+            <h3 {...i("textBase", t.textBase)} style={{fontSize:"18px",fontWeight:t.headingW,color:t.textBase,margin:"0 0 10px"}}>{f.t}</h3>
+            <p {...i("textMuted", t.textMuted)} style={{fontSize:"15px",fontWeight:t.bodyW,color:t.textMuted,lineHeight:1.7,margin:0}}>{f.d}</p>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function WebTestimonialPricing({ brand: b, neutral: n, status: st, content: c, isMobile, t }) {
+  return (
+    <div {...i("bgAlt", t.bgAlt)} style={{padding:isMobile?"0 24px 48px":"0 40px 64px",backgroundColor:t.bgAlt,display:"grid",gridTemplateColumns:isMobile?"1fr":"1fr 1fr",gap:"20px"}}>
+      <div className="btn-anim" {...i("bgBase", t.bgBase)} style={{backgroundColor:t.bgBase,borderRadius:"16px",padding:"32px",border:`1px solid ${t.border}`}}>
+        <div style={{display:"flex",gap:"2px",marginBottom:"16px"}}>{[...Array(5)].map((_,ind)=><PIcon key={ind} name="star" weight="fill" {...i("warning-400", st.warning[400])} style={{color:st.warning[400],fontSize:"18px"}} />)}</div>
+        <p {...i("textBase", t.textBase)} style={{fontSize:"16px",fontWeight:t.bodyW,color:t.textBase,lineHeight:1.75,margin:"0 0 24px",fontStyle:"italic"}}>"Tohle naprosto změnilo náš workflow. Dodáváme funkce třikrát rychleji. Nejlepší nástroj na trhu."</p>
+        <div style={{display:"flex",alignItems:"center",gap:"14px"}}>
+          <div {...i("primary-100", b[100])} style={{width:"44px",height:"44px",borderRadius:"50%",backgroundColor:b[t.isDark?900:100],display:"flex",alignItems:"center",justifyContent:"center",fontSize:"15px",fontWeight:t.headingW,color:b[t.isDark?300:700]}}>SM</div>
+          <div><div {...i("textBase", t.textBase)} style={{fontSize:"15px",fontWeight:t.uiW,color:t.textBase}}>Sarah Mitchell</div><div {...i("textMuted", t.textMuted)} style={{fontSize:"13px",fontWeight:t.bodyW,color:t.textMuted}}>CTO v TechFlow</div></div>
+        </div>
+      </div>
+      <div className="btn-anim" {...i("primary-600", b[600])} style={{backgroundColor:b[600],borderRadius:"16px",padding:"32px",position:"relative",overflow:"hidden"}}>
+        <div style={{position:"absolute",top:"-30px",right:"-30px",width:"150px",height:"150px",borderRadius:"50%",backgroundColor:alpha("#fff",.08)}}/>
+        <div style={{position:"relative",zIndex:1}}>
+          <div style={{display:"inline-block",backgroundColor:alpha("#fff",.18),color:"#fff",borderRadius:"999px",padding:"4px 14px",fontSize:"13px",fontWeight:t.uiW,marginBottom:"16px"}}>Pro plán</div>
+          <div style={{color:"#fff",fontSize:"42px",fontWeight:t.headingW,marginBottom:"6px",letterSpacing:"-.03em"}}>$49<span style={{fontSize:"18px",fontWeight:t.bodyW,opacity:.65}}>/měsíc</span></div>
+          <p style={{color:alpha("#fff",.65),fontSize:"15px",fontWeight:t.bodyW,marginBottom:"24px"}}>Účtováno ročně pro celý tým</p>
+          {["Neomezené projekty","Až 10 členů týmu","Pokročilá analytika","Prioritní podpora"].map(item=>(
+            <div key={item} style={{display:"flex",alignItems:"center",gap:"10px",marginBottom:"12px"}}>
+              <div style={{width:"20px",height:"20px",borderRadius:"50%",backgroundColor:alpha("#fff",.2),display:"flex",alignItems:"center",justifyContent:"center",fontSize:"11px",color:"#fff",flexShrink:0}}><PIcon name="check" weight="bold" /></div>
+              <span style={{fontSize:"15px",fontWeight:t.bodyW,color:"#fff"}}>{item}</span>
+            </div>
+          ))}
+          <button className="btn-anim" {...i("white", "#ffffff")} style={{marginTop:"24px",width:"100%",backgroundColor:"#fff",color:b[700],border:"none",borderRadius:"11px",padding:"14px",fontSize:"16px",fontWeight:t.uiW}}>Začít zdarma</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function WebFooter({ brand: b, content: c, isMobile, t }) {
+  return (
+    <div {...i("primary-700", b[700])} style={{background:`linear-gradient(90deg, ${b[700]} 0%, ${b[600]} 50%, ${b[500]} 100%)`,padding:isMobile?"48px 24px":"56px 40px",display:"flex",alignItems:isMobile?"flex-start":"center",justifyContent:"space-between",flexDirection:isMobile?"column":"row",gap:"24px"}}>
+      <div>
+        <h2 style={{color:"#fff",fontSize:"26px",fontWeight:t.headingW,margin:"0 0 8px",letterSpacing:"-.02em"}}>Jste připraveni začít?</h2>
+        <p style={{color:b[100],fontSize:"15px",fontWeight:t.bodyW,margin:0}}>Připojte se k více než {c.stat1Value} týmům.</p>
+      </div>
+      <div style={{display:"flex",gap:"12px",flexWrap:"wrap", width:isMobile?"100%":"auto"}}>
+        <button className="btn-anim" style={{backgroundColor:"#fff",color:b[700],border:"none",borderRadius:"11px",padding:"14px 28px",fontSize:"16px",fontWeight:t.uiW,flex:isMobile?1:"auto"}}>{c.ctaPrimary}</button>
+        {!isMobile && <button className="btn-anim" style={{backgroundColor:"transparent",color:"#fff",border:"2px solid rgba(255,255,255,.45)",borderRadius:"11px",padding:"14px 28px",fontSize:"16px",fontWeight:t.uiW}}>{c.ctaSecondary}</button>}
+      </div>
+    </div>
+  );
+}
+
+function WebsitePreview(props){ return(<div style={{backgroundColor:props.t.bgAlt}}><WebNavbar {...props} /><WebHero {...props} /><WebStats {...props} /><WebFeatures {...props} /><WebTestimonialPricing {...props} /><WebFooter {...props} /></div>); }
+
+function MobilePreview(props) {
+  return (
+    <div style={{ display: 'flex', justifyContent: 'center', backgroundColor: props.t.isDark?'#0f172a':'#e2e8f0', padding: '30px' }}>
+      <div style={{ width: '375px', borderRadius: '36px', overflow: 'hidden', border: props.t.isDark?'10px solid #1e293b':'10px solid #0f172a', backgroundColor: props.t.bgAlt, maxHeight: '750px', boxShadow: '0 20px 40px rgba(0,0,0,0.2)' }}>
+        <div style={{height:'100%', overflowY:'auto'}}>
+            <WebNavbar {...props} isMobile={true} /><WebHero {...props} isMobile={true} /><WebStats {...props} isMobile={true} /><WebFeatures {...props} isMobile={true} /><WebTestimonialPricing {...props} isMobile={true} /><WebFooter {...props} isMobile={true} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DashboardPreview({brand:b,neutral:n,status:st,logo,logoSize,content:c,t}){
+  const [activeMenu, setActiveMenu] = useState("Přehled");
+  return(
+    <div style={{display:"flex",minHeight:"660px",backgroundColor:t.bgAlt}}>
+      <div {...i("primary-950", b[t.isDark?950:900])} style={{width:"240px",flexShrink:0,backgroundColor:b[t.isDark?950:900],display:"flex",flexDirection:"column"}}>
+        <div style={{padding:"24px 20px 20px",borderBottom:`1px solid ${alpha("#fff",.07)}`}}><LogoBadge logo={logo} brandName={c.brandName} brand={b} neutral={n} logoSize={logoSize} t={t} dark/></div>
+        <div style={{padding:"16px 12px"}}>
+          {[{icon:"squares-four",label:"Přehled"},{icon:"chart-line-up",label:"Analytika"},{icon:"kanban",label:"Projekty"},{icon:"users",label:"Tým"},{icon:"receipt",label:"Fakturace"},{icon:"gear",label:"Nastavení"}].map(item=>{
+            const isActive = item.label === activeMenu;
+            return (
+              <div key={item.label} onClick={()=>setActiveMenu(item.label)} className="btn-anim" {...(isActive ? i("primary-500 (alpha)", alpha(b[500], .25)) : {})} style={{display:"flex",alignItems:"center",gap:"12px",padding:"12px 14px",borderRadius:"9px",marginBottom:"4px",backgroundColor:isActive?alpha(b[500],.25):"transparent"}}>
+                <PIcon name={item.icon} weight={isActive ? "fill" : t.iconW} size="18px" style={{color:isActive?b[300]:alpha("#fff",.38),flexShrink:0}} />
+                <span style={{fontSize:"15px",fontWeight:isActive?t.uiW:t.bodyW,color:isActive?"#fff":alpha("#fff",.48)}}>{item.label}</span>
+              </div>
+            )
+          })}
+        </div>
+        <div style={{flex:1}}/>
+        <div className="btn-anim" {...i("primary-600 (alpha)", alpha(b[600], .22))} style={{margin:"16px",borderRadius:"12px",padding:"16px",backgroundColor:alpha(b[600],.22),border:`1px solid ${alpha(b[400],.2)}`}}>
+          <div style={{fontSize:"13px",fontWeight:t.uiW,color:b[200],marginBottom:"8px", display:"flex", alignItems:"center", gap:"6px"}}><PIcon name="database" weight={t.iconW} /> Úložiště 68%</div>
+          <div style={{height:"6px",borderRadius:"3px",backgroundColor:alpha("#fff",.14),marginBottom:"8px"}}><div {...i("primary-400", b[400])} style={{height:"100%",width:"68%",borderRadius:"3px",backgroundColor:b[400]} }/></div>
+          <div style={{fontSize:"12px",fontWeight:t.bodyW,color:b[300],opacity:.7}}>6.8 GB z 10 GB využito</div>
+        </div>
+        <div className="btn-anim" style={{padding:"20px",borderTop:`1px solid ${alpha("#fff",.07)}`,display:"flex",alignItems:"center",gap:"12px"}}>
+          <div {...i("primary-500", b[500])} style={{width:"38px",height:"38px",borderRadius:"50%",backgroundColor:b[500],display:"flex",alignItems:"center",justifyContent:"center",fontSize:"14px",fontWeight:t.uiW,color:"#fff",flexShrink:0}}>JD</div>
+          <div style={{overflow:"hidden",flex:1}}><div style={{fontSize:"14px",fontWeight:t.uiW,color:"#fff",lineHeight:1.3}}>Jana Nováková</div><div style={{fontSize:"12px",fontWeight:t.bodyW,color:alpha("#fff",.42)}}>Administrátor</div></div>
+          <PIcon name="dots-three-vertical" weight="bold" size="18px" style={{color:alpha("#fff",.3)}} />
+        </div>
+      </div>
+      <div style={{flex:1,overflow:"auto",padding:"32px"}}>
+        <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:"28px"}}>
+          <div><h1 {...i("textBase", t.textBase)} style={{fontSize:"26px",fontWeight:t.headingW,color:t.textBase,margin:"0 0 4px",letterSpacing:"-.02em"}}>{activeMenu}</h1><p {...i("textMuted", t.textMuted)} style={{fontSize:"15px",fontWeight:t.bodyW,color:t.textMuted,margin:0}}>Zde vidíte detaily pro sekci {activeMenu} 👋</p></div>
+          <div style={{display:"flex",gap:"12px",alignItems:"center"}}>
+            <div className="btn-anim" {...i("bgBase", t.bgBase)} style={{display:"flex",alignItems:"center",gap:"8px",padding:"10px 16px",borderRadius:"10px",backgroundColor:t.bgBase,border:`1px solid ${t.border}`,fontSize:"14px",color:t.textBase,fontWeight:t.uiW}}>
+              <PIcon name="calendar-blank" weight={t.iconW} /> Posledních 30 dní <PIcon name="caret-down" weight={t.iconW} style={{color:t.textMuted}} />
+            </div>
+            <button className="btn-anim" {...i("primary-600", b[600])} style={{backgroundColor:b[600],color:ink(b[600]),border:"none",borderRadius:"10px",padding:"10px 22px",fontSize:"14px",fontWeight:t.uiW, display:"flex", alignItems:"center", gap:"8px"}}>
+                <PIcon name="plus" weight="bold" /> Nový projekt
+            </button>
+          </div>
+        </div>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:"16px",marginBottom:"20px"}}>
+          {[{l:c.stat1Label,v:c.stat1Value,d:"+12%",t:true,cp:b,nm:'primary-500',col:b[500]},{l:c.stat2Label,v:c.stat2Value,d:"+8.3%",t:true,cp:st.success,nm:'success-500',col:st.success[500]},{l:c.stat3Label,v:c.stat3Value,d:"+21%",t:true,cp:st.warning,nm:'warning-500',col:st.warning[500]},{l:c.stat4Label,v:c.stat4Value,d:"-3.2%",t:false,cp:st.error,nm:'error-400',col:st.error[400]}].map((m,ind)=>(
+            <div key={ind} className="btn-anim" {...i("bgBase", t.bgBase)} style={{backgroundColor:t.bgBase,borderRadius:"16px",padding:"20px",border:`1px solid ${t.border}`}}>
+              <div style={{display:"flex",alignItems:"flex-start",justifyContent:"space-between",marginBottom:"14px"}}><span {...i("textMuted", t.textMuted)} style={{fontSize:"13px",fontWeight:t.uiW,color:t.textMuted,textTransform:"uppercase",letterSpacing:"0.06em"}}>{m.l}</span><SparkLine brand={m.cp} positive={m.t}/></div>
+              <div {...i("textBase", t.textBase)} style={{fontSize:"32px",fontWeight:t.headingW,color:t.textBase,letterSpacing:"-.02em",marginBottom:"10px"}}>{m.v}</div>
+              <span {...i(m.t?"success-50":"error-50", m.t?st.success[t.isDark?900:50]:st.error[t.isDark?900:50])} style={{fontSize:"13px",fontWeight:t.uiW,color:m.t?st.success[t.isDark?400:600]:st.error[t.isDark?400:600],backgroundColor:m.t?st.success[t.isDark?900:50]:st.error[t.isDark?900:50],padding:"4px 10px",borderRadius:"999px"}}>{m.d} od minula</span>
+            </div>
+          ))}
+        </div>
+        <div style={{display:"grid",gridTemplateColumns:"1.7fr 1fr",gap:"16px",marginBottom:"16px"}}>
+          <div {...i("bgBase", t.bgBase)} style={{backgroundColor:t.bgBase,borderRadius:"16px",padding:"24px",border:`1px solid ${t.border}`}}>
+            <div style={{display:"flex",alignItems:"flex-start",justifyContent:"space-between",marginBottom:"20px"}}>
+              <div><div {...i("textBase", t.textBase)} style={{fontSize:"17px",fontWeight:t.headingW,color:t.textBase,marginBottom:"4px"}}>Příjmy</div><div {...i("textMuted", t.textMuted)} style={{fontSize:"14px",fontWeight:t.bodyW,color:t.textMuted}}>Posledních 12 měsíců</div></div>
+              <div style={{display:"flex",gap:"8px"}}>{["1T","1M","3M","1R"].map((txt,ind)=><button key={txt} className="btn-anim" {...(ind===3 ? i("primary-100", b[100]) : i("bgAlt", t.bgAlt))} style={{padding:"6px 12px",borderRadius:"8px",fontSize:"13px",fontWeight:ind===3?t.uiW:t.bodyW,border:"none",backgroundColor:ind===3?b[t.isDark?900:100]:t.bgAlt,color:ind===3?b[t.isDark?300:700]:t.textMuted}}>{txt}</button>)}</div>
+            </div>
+            <AreaChart brand={b} neutral={n}/>
+          </div>
+          <div {...i("bgBase", t.bgBase)} style={{backgroundColor:t.bgBase,borderRadius:"16px",padding:"24px",border:`1px solid ${t.border}`}}>
+            <div {...i("textBase", t.textBase)} style={{fontSize:"17px",fontWeight:t.headingW,color:t.textBase,marginBottom:"4px"}}>Zdroje návštěvnosti</div><div {...i("textMuted", t.textMuted)} style={{fontSize:"14px",fontWeight:t.bodyW,color:t.textMuted,marginBottom:"24px"}}>Tento měsíc</div><DonutChart brand={b} status={st}/>
+          </div>
+        </div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"16px"}}>
+          <div {...i("bgBase", t.bgBase)} style={{backgroundColor:t.bgBase,borderRadius:"16px",padding:"24px",border:`1px solid ${t.border}`}}>
+            <div {...i("textBase", t.textBase)} style={{fontSize:"17px",fontWeight:t.headingW,color:t.textBase,marginBottom:"4px"}}>Denní návštěvy</div><div {...i("textMuted", t.textMuted)} style={{fontSize:"14px",fontWeight:t.bodyW,color:t.textMuted,marginBottom:"14px"}}>Tento týden</div><BarChart brand={b} neutral={n}/>
+          </div>
+          <div {...i("bgBase", t.bgBase)} style={{backgroundColor:t.bgBase,borderRadius:"16px",padding:"24px",border:`1px solid ${t.border}`}}>
+            <div {...i("textBase", t.textBase)} style={{fontSize:"17px",fontWeight:t.headingW,color:t.textBase,marginBottom:"18px"}}>Nedávná aktivita</div>
+            {[{u:"Alice",a:"nasazen v2.4.1",tm:"2m",cp:b,ok:true},{u:"Bob",a:"sloučen PR #142",tm:"15m",cp:st.success,ok:true},{u:"Carol",a:"otevřen úkol #89",tm:"1h",cp:st.warning,ok:null},{u:"Dave",a:"pozváni 3 členové",tm:"2h",cp:b,ok:true},{u:"Eve",a:"testy selhaly",tm:"3h",cp:st.error,ok:false}].map((item,ind)=>(
+              <div key={ind} style={{display:"flex",alignItems:"center",gap:"12px",marginBottom:ind<4?"15px":0}}>
+                <div {...i("primary/status-100", item.cp[100])} style={{width:"32px",height:"32px",borderRadius:"50%",backgroundColor:item.cp[t.isDark?900:100],display:"flex",alignItems:"center",justifyContent:"center",fontSize:"12px",fontWeight:t.uiW,color:item.cp[t.isDark?300:700],flexShrink:0}}>{item.u[0]}</div>
+                <div style={{flex:1,overflow:"hidden"}}><span {...i("textBase", t.textBase)} style={{fontSize:"14px",fontWeight:t.uiW,color:t.textBase}}>{item.u} </span><span {...i("textMuted", t.textMuted)} style={{fontSize:"14px",fontWeight:t.bodyW,color:t.textMuted}}>{item.a}</span></div>
+                <div style={{display:"flex",flexDirection:"column",alignItems:"flex-end",gap:"4px",flexShrink:0}}><span {...i("textMuted", t.textMuted)} style={{fontSize:"12px",fontWeight:t.bodyW,color:t.textMuted}}>{item.tm} zpět</span><div {...i("status-400", item.ok===true?st.success[400]:item.ok===false?st.error[400]:st.warning[400])} style={{width:"8px",height:"8px",borderRadius:"50%",backgroundColor:item.ok===true?st.success[400]:item.ok===false?st.error[400]:st.warning[400]}}/></div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   HLAVNÍ APLIKACE (GENERÁTOR)
+═══════════════════════════════════════════════════════════════════════════ */
+function PaletteGenerator(){
+  const[primary,setPrimary]=useState("#6366f1");
+  const[secondary,setSecondary]=useState("#ec4899");
+  const[tertiary,setTertiary]=useState("#14b8a6");
+
+  const[isDark,setIsDark]=useState(false);
+  const[isInspectorActive,setIsInspectorActive]=useState(false);
+  const[copied,setCopied]=useState(null);
+  const[logo,setLogo]=useState(null);
+  const[logoSize,setLogoSize]=useState(100);
+  const[tab,setTab]=useState("sitemap");
+
+  // Font states
+  const[appFontFamily,setAppFontFamily]=useState("Inter");
+  const[appFontUrl,setAppFontUrl]=useState("https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap");
+
+  const[headingW,setHeadingW]=useState(900);
+  const[uiW,setUiW]=useState(700);
+  const[bodyW,setBodyW]=useState(400);
+  const[iconW,setIconW]=useState("regular");
+
+  const[hoveredColor, setHoveredColor] = useState(null);
+
+  // Stavy pro sbalovací sekce
+  const[palettesOpen, setPalettesOpen] = useState(false);
+  const[settingsOpen, setSettingsOpen] = useState(true);
+  const[sitemapOpen, setSitemapOpen] = useState(false);
+  const[exportOpen, setExportOpen] = useState(false);
+
+  // Aktivní menu pro volbu barev u mapy webu
+  const [activeSitemapMenu, setActiveSitemapMenu] = useState(null);
+
+  const [sitemap, setSitemap] = useState([
+      { id: 1, title: "Hlavní stránka", desc: "Úvodní představení \n- Hodnota \n- Reference", label: "core", isHome: true },
+      { id: 2, title: "O nás", desc: "Náš příběh a kompletní tým. \nTaké informace o kariéře.", label: "info", isHome: false },
+      { id: 3, title: "Služby", desc: "Katalog našich služeb rozdělený přehledně do kategorií.", label: "category", isHome: false },
+      { id: 4, title: "Ceník", desc: "Konverzní trychtýř a výběr plánu pro nákup naší platformy.", label: "conversion", isHome: false },
+      { id: 5, title: "Kontakt", desc: "Kontaktní formulář a adresa.", label: "info", isHome: false }
+  ]);
+
+  const[content,setContent]=useState({
+    brandName:"Demo styler",
+    heroHeadline:"Budujte produkty, které zákazníci milují",
+    heroSubtitle:"Platforma vše v jednom pro moderní týmy. Navrhujte, budujte a spouštějte aplikace s jistotou.",
+    ctaPrimary:"Začít zdarma", ctaSecondary:"Jak to funguje",
+    feature1:"Blesková rychlost", feature2:"Maximální bezpečnost", feature3:"Pro celé týmy",
+    stat1Label:"Aktivní uživatelé", stat1Value:"24 500",
+    stat2Label:"Obrat", stat2Value:"3,2M Kč",
+    stat3Label:"Projekty", stat3Value:"1 840",
+    stat4Label:"Růst", stat4Value:"+34%",
+    heroBgType: "gradient",
+    heroBgSolid: "#0f172a",
+    heroBgGrad: "primary-dark",
+    heroBgImg: "",
+    heroBgImgPos: "center",
+    heroBgOverlayOpacity: 70,
+    adName: "Jan Novák",
+    adRole: "Product Designer"
+  });
+
+  const logoRef=useRef(null);
+
+  const primaryScale=useMemo(()=>makeScale(primary),[primary]);
+  const secondaryScale=useMemo(()=>makeScale(secondary),[secondary]);
+  const tertiaryScale=useMemo(()=>makeScale(tertiary),[tertiary]);
+  const neutral=useMemo(()=>makeNeutral(primary),[primary]);
+  const status=useMemo(()=>makeStatus(primary),[primary]);
+
+  const theme = useMemo(()=>getTheme(isDark, neutral, headingW, uiW, bodyW, iconW), [isDark, neutral, headingW, uiW, bodyW, iconW]);
+
+  useEffect(() => {
+    if (isDark) { document.body.classList.add('dark-mode'); }
+    else { document.body.classList.remove('dark-mode'); }
+  }, [isDark]);
+
+  useEffect(() => {
+    if (!isInspectorActive) setHoveredColor(null);
+  }, [isInspectorActive]);
+
+  const handlePreviewMouseMove = useCallback((e) => {
+    if (!isInspectorActive) return;
+    const target = e.target.closest('.inspectable');
+    if (target) {
+      e.stopPropagation();
+      setHoveredColor({
+        name: target.getAttribute('data-inspect-name'),
+        color: target.getAttribute('data-inspect-color'),
+        x: e.clientX,
+        y: e.clientY
+      });
+    } else {
+      setHoveredColor(null);
+    }
+  }, [isInspectorActive]);
+
+  const copy=useCallback(async(text,key)=>{
+    try{await navigator.clipboard.writeText(text);}catch{}
+    setCopied(key);setTimeout(()=>setCopied(null),1800);
+  },[]);
+
+  const randomize=useCallback(()=>{
+    setPrimary(hsl2hex(Math.floor(Math.random()*360),.7,.5));
+    setSecondary(hsl2hex(Math.floor(Math.random()*360),.8,.6));
+    setTertiary(hsl2hex(Math.floor(Math.random()*360),.6,.4));
+  },[]);
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.code === 'Space') {
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+        e.preventDefault();
+        randomize();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [randomize]);
+
+  useEffect(()=>{
+    const old=document.getElementById("__custom_font");
+    if(old)old.remove();
+    if(appFontUrl && appFontUrl.trim() !== ""){
+      const link=document.createElement("link");
+      link.id="__custom_font";
+      link.rel="stylesheet";
+      link.href=appFontUrl.trim();
+      document.head.appendChild(link);
+    }
+  },[appFontUrl]);
+
+  const fontFamily = appFontFamily && appFontFamily.trim() !== "" ? `'${appFontFamily.trim()}', ui-sans-serif, system-ui, sans-serif` : "ui-sans-serif, system-ui, -apple-system, sans-serif";
+
+  const handleLogoFile=file=>{
+    if(!file||!file.type.startsWith("image/"))return;
+    const reader=new FileReader();
+    reader.onload=e=>setLogo(e.target.result);
+    reader.readAsDataURL(file);
+  };
+
+  const setC=(k,v)=>setContent(p=>({...p,[k]:v}));
+
+  const addSitemapPage = () => {
+      setSitemap([...sitemap, { id: Date.now(), title: "Nová stránka", desc: "Základní info", label: "info", isHome: false }]);
+  };
+  const updateSitemapPage = (id, key, val) => {
+      setSitemap(sitemap.map(p => {
+          if (p.id === id) {
+              if (key === 'isHome' && val === true) return { ...p, isHome: true };
+              return { ...p, [key]: val };
+          }
+          if (key === 'isHome' && val === true) return { ...p, isHome: false };
+          return p;
+      }));
+  };
+  const removeSitemapPage = (id) => {
+      setSitemap(sitemap.filter(p => p.id !== id));
+  };
+
+  const getSitemapColor = (lbl) => {
+      switch(lbl) {
+          case 'core': return primaryScale[500];
+          case 'category': return secondaryScale[500];
+          case 'conversion': return status.success[500];
+          case 'warning': return status.warning[500];
+          case 'error': return status.error[500];
+          case 'legal': return tertiaryScale[500];
+          default: return neutral[400];
+      }
+  };
+
+  const buildTW=()=>{
+    const ln=["module.exports = {","  theme: {","    extend: {","      colors: {"];
+    const blk=(name,scale)=>{ln.push(`        ${name}: {`);SHADES.forEach(s=>ln.push(`          ${s}: '${scale[s]}',`));ln.push("        },");};
+    blk("primary",primaryScale); blk("secondary",secondaryScale); blk("tertiary",tertiaryScale);
+    blk("neutral",neutral); blk("success",status.success); blk("warning",status.warning); blk("error",status.error);
+    ln.push("      }","    }","  }","};");return ln.join("\n");
+  };
+
+  const buildShadcn=()=>{
+    return `@layer base {
+  :root {
+    --background: 0 0% 100%;
+    --foreground: ${getShadcnHsl(neutral[950])};
+    --card: 0 0% 100%;
+    --card-foreground: ${getShadcnHsl(neutral[950])};
+    --popover: 0 0% 100%;
+    --popover-foreground: ${getShadcnHsl(neutral[950])};
+    --primary: ${getShadcnHsl(primaryScale[600])};
+    --primary-foreground: ${getShadcnHsl(ink(primaryScale[600])==='#111827'?'#000':'#fff')};
+    --secondary: ${getShadcnHsl(secondaryScale[100])};
+    --secondary-foreground: ${getShadcnHsl(secondaryScale[900])};
+    --muted: ${getShadcnHsl(neutral[100])};
+    --muted-foreground: ${getShadcnHsl(neutral[500])};
+    --accent: ${getShadcnHsl(neutral[100])};
+    --accent-foreground: ${getShadcnHsl(neutral[900])};
+    --destructive: ${getShadcnHsl(status.error[500])};
+    --destructive-foreground: ${getShadcnHsl(ink(status.error[500])==='#111827'?'#000':'#fff')};
+    --border: ${getShadcnHsl(neutral[200])};
+    --input: ${getShadcnHsl(neutral[200])};
+    --ring: ${getShadcnHsl(primaryScale[600])};
+    --radius: 0.5rem;
+  }
+  .dark {
+    --background: ${getShadcnHsl(neutral[950])};
+    --foreground: ${getShadcnHsl(neutral[50])};
+    --primary: ${getShadcnHsl(primaryScale[500])};
+    --secondary: ${getShadcnHsl(neutral[800])};
+    --muted: ${getShadcnHsl(neutral[800])};
+    --accent: ${getShadcnHsl(neutral[800])};
+    --destructive: ${getShadcnHsl(status.error[600])};
+    --border: ${getShadcnHsl(neutral[800])};
+    --input: ${getShadcnHsl(neutral[800])};
+    --ring: ${getShadcnHsl(primaryScale[500])};
+  }
+}`;
+  };
+
+  const buildCSS=()=>{
+    const ln=[":root {"];
+    const wr=(n,sc)=>SHADES.forEach(s=>ln.push(`  --${n}-${s}: ${sc[s]};`));
+    wr("primary",primaryScale); wr("secondary",secondaryScale); wr("tertiary",tertiaryScale);
+    wr("neutral",neutral); wr("success",status.success); wr("warning",status.warning); wr("error",status.error);
+    ln.push("}");return ln.join("\n");
+  };
+
+  const buildSVG=()=>{
+    const swW=82, swH=82, gap=8, mX=48, labelH=28, rowGap=40;
+    const esc=s=>String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+    const ff  = appFontFamily && appFontFamily.trim() !== "" ? `'${appFontFamily.trim()}', sans-serif` : "sans-serif";
+    const fm  = "monospace";
+
+    const scales=[
+      {id:"Primary", name:"Primární (Primary)", scale:primaryScale},
+      {id:"Secondary", name:"Sekundární (Secondary)", scale:secondaryScale},
+      {id:"Tertiary", name:"Terciární (Tertiary)", scale:tertiaryScale},
+      {id:"Neutral", name:"Neutrální", scale:neutral},
+      {id:"Status-Success", name:"Status — Úspěch", scale:status.success},
+      {id:"Status-Warning", name:"Status — Varování", scale:status.warning},
+      {id:"Status-Error", name:"Status — Chyba", scale:status.error}
+    ];
+
+    // Rozšíření SVG plátna, pokud je mapa webu široká
+    const homeNodeSVG = sitemap.find(p => p.isHome) || sitemap[0];
+    const childNodesSVG = sitemap.filter(p => p.id !== homeNodeSVG?.id);
+    const nodeW_SVG = 200, nodeH_SVG = 180, gapX_SVG = 40, gapY_SVG = 80;
+    const sitemapW = childNodesSVG.length * (nodeW_SVG + gapX_SVG) + gapX_SVG;
+
+    const svgW = Math.max(mX*2 + 11*swW + 10*gap, 1800, sitemapW + 100);
+    const pW = svgW - mX*2;
+
+    const R=(x,y,w,h,fill,rx=0,extra="")=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}" rx="${rx}" ${extra}/>`;
+    const T=(x,y,str,a="")=>`<text x="${x}" y="${y}" ${a}>${esc(String(str))}</text>`;
+    const L=(x1,y1,x2,y2,stroke="#e2e8f0",sw=1)=>`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}" stroke-width="${sw}"/>`;
+    const C=(cx,cy,r,fill,extra="")=>`<circle cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" ${extra}/>`;
+
+    // Obalení textu do řádků pro SVG Export
+    const wrapText = (text, maxChars, maxLines) => {
+        if(!text) return [];
+        const words = text.split(' ');
+        let lines = [];
+        let current = '';
+        for(let w of words){
+            if((current + w).length > maxChars) {
+                if (current.trim() !== '') lines.push(current.trim());
+                current = w + ' ';
+            } else {
+                current += w + ' ';
+            }
+        }
+        if (current.trim() !== '') lines.push(current.trim());
+        if(lines.length > maxLines){
+            lines = lines.slice(0, maxLines);
+            lines[maxLines-1] = lines[maxLines-1] + '...';
+        }
+        return lines;
+    };
+
+    const body=[]; let y=0;
+    const defs=[
+      `<linearGradient id="hdrGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="${primaryScale[800]}" stop-opacity="0.5"/><stop offset="100%" stop-color="${primaryScale[900]}" stop-opacity="1"/></linearGradient>`,
+      `<linearGradient id="heroGrad-primary-dark" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="${primaryScale[800]}"/><stop offset="100%" stop-color="${primaryScale[600]}"/></linearGradient>`,
+      `<linearGradient id="heroGrad-primary-sec" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="${primaryScale[800]}"/><stop offset="100%" stop-color="${secondaryScale[600]}"/></linearGradient>`,
+      `<radialGradient id="heroGrad-radial" cx="50%" cy="50%" r="75%"><stop offset="0%" stop-color="${primaryScale[600]}"/><stop offset="100%" stop-color="${primaryScale[950]}"/></radialGradient>`
+    ];
+
+    if (appFontUrl && appFontUrl.trim() !== "") {
+       defs.push(`<style>@import url('${appFontUrl.trim()}');</style>`);
+    }
+
+    const sHdr=(label)=>{
+      body.push(R(0,y,svgW,50,"#f8fafc")); body.push(L(0,y,svgW,y,"#e2e8f0", 2));
+      body.push(T(mX,y+32,label,`font-family="${esc(ff)}" font-size="12" font-weight="800" fill="#94a3b8" letter-spacing="1.4"`));
+      body.push(L(0,y+50,svgW,y+50,"#e2e8f0", 2)); y+=80;
+    };
+
+    const hdrH=160;
+    body.push(`<g id="Header">${R(0,0,svgW,hdrH,primaryScale[900])}${R(0,0,svgW,hdrH,"url(#hdrGrad)")}`);
+    body.push(T(mX,y+66,content.brandName,`font-family="${esc(ff)}" font-size="44" font-weight="${headingW}" fill="#ffffff" letter-spacing="-1"`));
+    body.push(T(mX,y+100,(content.heroSubtitle||"").slice(0, 60) + '...',`font-family="${esc(ff)}" font-size="18" font-weight="${bodyW}" fill="${primaryScale[200]}" letter-spacing="0.1"`));
+    const chips=[`UI Kit & Design System`,`Font: ${appFontFamily||"Systémový"}`,new Date().toLocaleDateString("cs-CZ")];
+    let chipX=mX;
+    chips.forEach(chip=>{
+      const cw=chip.length*8+32;
+      body.push(R(chipX,y+120,cw,28,primaryScale[700],14));
+      body.push(T(chipX+16,y+139,chip,`font-family="${esc(ff)}" font-size="13" font-weight="600" fill="${primaryScale[50]}"`));
+      chipX+=cw+12;
+    });
+    body.push(`</g>`); y+=hdrH;
+
+    sHdr("BAREVNÁ PALETA & WCAG KONTRAST");
+    body.push(`<g id="Color-Palette">`);
+    scales.forEach(({id,name,scale})=>{
+      body.push(`  <g id="${esc(id)}">`);
+      body.push(`    ${T(mX,y+18,name.toUpperCase(),`font-family="${esc(ff)}" font-size="13" font-weight="${uiW}" fill="#64748b" letter-spacing="1.5"`)}`);
+      SHADES.forEach((sh,i)=>{
+        const c=scale[sh]; const tc=ink(c);
+        const x=mX+i*(swW+gap); const sy=y+labelH;
+        const best=Math.max(contrastRatio(c,"#ffffff"),contrastRatio(c,"#111827"));
+        const lv=wcagLevel(best);
+        const bw=44,bh=18,bx=x+swW/2-bw/2,by2=sy+swH-26;
+        body.push(`    <g id="${esc(id)}-${sh}">`);
+        body.push(`      ${R(x,sy,swW,swH,c,14)}`);
+        body.push(`      ${T(x+swW/2,sy+28,sh,`text-anchor="middle" font-family="${esc(ff)}" font-size="14" font-weight="${headingW}" fill="${tc}"`)}`);
+        body.push(`      ${T(x+swW/2,sy+48,c.toUpperCase(),`text-anchor="middle" font-family="${esc(fm)}" font-size="10" font-weight="${bodyW}" fill="${tc}" opacity="0.7"`)}`);
+        body.push(`      ${R(bx,by2,bw,bh,lv.bg,6)}`);
+        body.push(`      ${T(x+swW/2,by2+13,lv.label,`text-anchor="middle" font-family="${esc(ff)}" font-size="9" font-weight="${uiW}" fill="${lv.color}"`)}`);
+        body.push(`    </g>`);
+      });
+      body.push(`  </g>`); y+=labelH+swH+rowGap;
+    });
+    y+=20; body.push(`</g>`);
+
+    sHdr("TYPOGRAFIE");
+    body.push(`<g id="Typography">`);
+    const typeRows=[
+      {id:"Display",   label:"Nadpis",    size:48,weight:headingW,fam:ff, sample:content.brandName},
+      {id:"Heading-1", label:"Nadpis 1",  size:36,weight:headingW,fam:ff, sample:(content.heroHeadline||"").slice(0,40)},
+      {id:"Heading-2", label:"Nadpis 2",  size:28,weight:headingW,fam:ff, sample:(content.heroSubtitle||"").slice(0,50)},
+      {id:"Heading-3", label:"Nadpis 3",  size:22,weight:headingW,fam:ff, sample:"Ukázka názvu sekce v aplikaci"},
+      {id:"Body-Lg",   label:"Velký text", size:18,weight:bodyW,fam:ff, sample:(content.heroSubtitle||"").slice(0,70)},
+      {id:"Body",      label:"Běžný text", size:15,weight:bodyW,fam:ff, sample:"Příliš žluťoučký kůň úpěl ďábelské ódy."},
+      {id:"Caption",   label:"Popisek",    size:12,weight:uiW,fam:ff, sample:"ŠTÍTKY · METADATA · POMOCNÝ TEXT"},
+    ];
+    const rowH=60;
+    typeRows.forEach((r,i)=>{
+      body.push(`  <g id="${r.id}">`);
+      if(i>0) body.push(`  ${L(mX,y,svgW-mX,y,"#f1f5f9")}`);
+      body.push(`  ${R(mX,y+16,110,28,primaryScale[50],6)}`);
+      body.push(`  ${T(mX+12,y+35,r.label,`font-family="${esc(ff)}" font-size="12" font-weight="${uiW}" fill="${primaryScale[600]}"`)}`);
+      body.push(`  ${T(mX+140,y+35,`${r.size}px / ${r.weight}`,`font-family="${esc(fm)}" font-size="12" fill="#94a3b8"`)}`);
+      const ds=Math.min(r.size,36); const dy=y+Math.max(36,Math.min(ds*0.8+14,48));
+      body.push(`  ${T(mX+260,dy,r.sample,`font-family="${esc(r.fam)}" font-size="${ds}" font-weight="${r.weight}" fill="${neutral[900]}"`)}`);
+      body.push(`  </g>`); y+=rowH;
+    });
+    y+=40; body.push(`</g>`);
+
+    sHdr("UI KOMPONENTY");
+    body.push(`<g id="UI-Components">`);
+    body.push(T(mX,y+10,"TLAČÍTKA & ŠTÍTKY", `font-family="${esc(ff)}" font-size="11" font-weight="${uiW}" fill="#94a3b8" letter-spacing="1"`));
+    y+=24;
+    const btns=[
+      {label:"Primary Button",  bg:primaryScale[600], fg:"#fff", border:primaryScale[600]},
+      {label:"Secondary Button",bg:secondaryScale[500], fg:"#fff", border:secondaryScale[500]},
+      {label:"Outline Button",  bg:"#fff", fg:neutral[900], border:neutral[300]},
+      {label:"Subtle Button",   bg:primaryScale[100], fg:primaryScale[800], border:primaryScale[100]},
+      {label:"Success Badge",   bg:status.success[100], fg:status.success[800], border:status.success[100], rx:16},
+      {label:"Error Badge",     bg:status.error[100], fg:status.error[800], border:status.error[100], rx:16},
+    ];
+    let bx2=mX;
+    btns.forEach(b=>{
+      const bw=b.label.length*8+30;
+      body.push(R(bx2,y,bw,40,b.bg,b.rx||8,`stroke="${b.border}" stroke-width="1.5"`));
+      body.push(T(bx2+bw/2,y+25,b.label,`text-anchor="middle" font-family="${esc(ff)}" font-size="14" font-weight="${uiW}" fill="${b.fg}"`));
+      bx2+=bw+16;
+    });
+    y+=80;
+
+    body.push(T(mX,y+10,"VSTUPNÍ POLE & OVLÁDACÍ PRVKY", `font-family="${esc(ff)}" font-size="11" font-weight="${uiW}" fill="#94a3b8" letter-spacing="1"`));
+    y+=24;
+    const inpW = 260;
+    body.push(T(mX,y+10,"E-mailová adresa", `font-family="${esc(ff)}" font-size="13" font-weight="${uiW}" fill="${neutral[700]}"`));
+    body.push(R(mX,y+20,inpW,44,"#fff",8,`stroke="${neutral[300]}" stroke-width="1.5"`));
+    body.push(T(mX+14,y+47,"jmeno@firma.cz", `font-family="${esc(ff)}" font-size="14" font-weight="${bodyW}" fill="${neutral[400]}"`));
+
+    body.push(T(mX+inpW+24,y+10,"Aktivní / Focus", `font-family="${esc(ff)}" font-size="13" font-weight="${uiW}" fill="${primaryScale[600]}"`));
+    body.push(R(mX+inpW+20,y+16,inpW+8,52,primaryScale[100],12));
+    body.push(R(mX+inpW+24,y+20,inpW,44,"#fff",8,`stroke="${primaryScale[500]}" stroke-width="2"`));
+    body.push(T(mX+inpW+38,y+47,"Vyplněný text", `font-family="${esc(ff)}" font-size="14" font-weight="${bodyW}" fill="${neutral[900]}"`));
+
+    let cx2 = mX + inpW*2 + 60;
+    body.push(R(cx2, y+28, 20, 20, primaryScale[500], 6));
+    body.push(`<path d="M${cx2+5} ${y+38} L${cx2+9} ${y+42} L${cx2+15} ${y+33}" stroke="#fff" stroke-width="2.5" fill="none"/>`);
+    body.push(T(cx2+30,y+43,"Checkbox", `font-family="${esc(ff)}" font-size="14" font-weight="${uiW}" fill="${neutral[800]}"`));
+
+    cx2 += 120;
+    body.push(R(cx2, y+28, 40, 22, primaryScale[500], 11));
+    body.push(C(cx2+29, y+39, 8, "#fff"));
+    body.push(T(cx2+50,y+43,"Přepínač", `font-family="${esc(ff)}" font-size="14" font-weight="${uiW}" fill="${neutral[800]}"`));
+
+    y+=100;
+    body.push(`</g>`);
+
+    sHdr("UKÁZKA WEBU (DESKTOP LAYOUT)");
+    body.push(`<g id="Layout-Web">`);
+    body.push(R(mX,y,pW,650,neutral[50],16,`stroke="${neutral[200]}" stroke-width="2"`));
+
+    body.push(R(mX,y,pW,70,"#fff",16));
+    body.push(R(mX,y+54,pW,16,"#fff",0));
+    body.push(L(mX,y+70,mX+pW,y+70,neutral[200]));
+    body.push(R(mX+30,y+21,28,28,primaryScale[600],6));
+    body.push(T(mX+70,y+41,content.brandName, `font-family="${esc(ff)}" font-size="18" font-weight="${headingW}" fill="${neutral[900]}"`));
+    ["Produkt","Ceník","Dokumentace"].forEach((l,i)=>body.push(T(mX+240+i*80,y+40,l, `font-family="${esc(ff)}" font-size="15" font-weight="${uiW}" fill="${neutral[500]}"`)));
+    body.push(R(mX+pW-160,y+16,130,38,primaryScale[600],8));
+    body.push(T(mX+pW-95,y+40,content.ctaPrimary, `text-anchor="middle" font-family="${esc(ff)}" font-size="14" font-weight="${uiW}" fill="#fff"`));
+    y+=70;
+
+    if (content.heroBgType === 'solid') {
+        body.push(R(mX,y,pW,280,content.heroBgSolid));
+    } else if (content.heroBgType === 'image') {
+        const posMap = { "top": "xMidYMin slice", "bottom": "xMidYMax slice", "left": "xMinYMid slice", "right": "xMaxYMid slice", "center": "xMidYMid slice" };
+        const par = posMap[content.heroBgImgPos] || "xMidYMid slice";
+        const op = (content.heroBgOverlayOpacity || 70) / 100;
+
+        body.push(`<image href="${esc(content.heroBgImg)}" x="${mX}" y="${y}" width="${pW}" height="280" preserveAspectRatio="${par}" />`);
+        body.push(R(mX,y,pW,280,`rgba(0,0,0,${op})`));
+    } else {
+        body.push(R(mX,y,pW,280,`url(#heroGrad-${content.heroBgGrad})`));
+    }
+
+    body.push(R(mX+pW/2-45,y+40,90,26,alpha(primaryScale[400],0.2),13));
+    body.push(T(mX+pW/2,y+57,"NOVINKA", `text-anchor="middle" font-family="${esc(ff)}" font-size="11" font-weight="${uiW}" fill="${primaryScale[100]}"`));
+    body.push(T(mX+pW/2,y+110,content.heroHeadline, `text-anchor="middle" font-family="${esc(ff)}" font-size="44" font-weight="${headingW}" fill="#fff" letter-spacing="-1"`));
+    body.push(T(mX+pW/2,y+150,content.heroSubtitle.slice(0,60), `text-anchor="middle" font-family="${esc(ff)}" font-size="18" font-weight="${bodyW}" fill="${primaryScale[200]}"`));
+    body.push(R(mX+pW/2-160,y+190,150,48,primaryScale[500],12));
+    body.push(T(mX+pW/2-85,y+220,content.ctaPrimary, `text-anchor="middle" font-family="${esc(ff)}" font-size="16" font-weight="${uiW}" fill="#fff"`));
+    body.push(R(mX+pW/2+10,y+190,150,48,"transparent",12,`stroke="${primaryScale[300]}" stroke-width="2"`));
+    body.push(T(mX+pW/2+85,y+220,content.ctaSecondary, `text-anchor="middle" font-family="${esc(ff)}" font-size="16" font-weight="${uiW}" fill="#fff"`));
+    y+=280;
+
+    body.push(R(mX,y,pW,100,"#fff"));
+    body.push(L(mX,y+100,mX+pW,y+100,neutral[200]));
+    const sW = pW/4;
+    [content.stat1Value, content.stat2Value, content.stat3Value, content.stat4Value].forEach((v,i)=>{
+        if(i>0) body.push(L(mX+i*sW,y+20,mX+i*sW,y+80,neutral[200]));
+        body.push(T(mX+i*sW+sW/2,y+45,"Metrika", `text-anchor="middle" font-family="${esc(ff)}" font-size="13" font-weight="${uiW}" fill="${neutral[500]}"`));
+        body.push(T(mX+i*sW+sW/2,y+75,v, `text-anchor="middle" font-family="${esc(ff)}" font-size="28" font-weight="${headingW}" fill="${neutral[900]}"`));
+    });
+    y+=100;
+    y+=260;
+    body.push(`</g>`);
+    y+=60;
+
+    // MAPA WEBU SVG (Přepsáno s Word Wrap pro export)
+    sHdr("MAPA WEBU (SITEMAP)");
+    body.push(`<g id="Sitemap" transform="translate(${mX}, ${y})">`);
+    body.push(R(0,0,svgW-mX*2, 450, "#f8fafc", 16, `stroke="${neutral[200]}" stroke-width="2"`));
+
+    const rootX_svg = (svgW - mX*2) / 2;
+    const rootY_svg = 40;
+    const childY_svg = rootY_svg + nodeH_SVG + gapY_SVG;
+    const startX_svg = ((svgW - mX*2) - (childNodesSVG.length * (nodeW_SVG + gapX_SVG) - gapX_SVG)) / 2;
+
+    const renderSVGNode = (node, cx, cy) => {
+        const color = getSitemapColor(node.label);
+        body.push(`<g transform="translate(${cx - nodeW_SVG/2}, ${cy})">`);
+        body.push(R(0,0,nodeW_SVG,nodeH_SVG,"#ffffff",16,`stroke="${neutral[200]}" stroke-width="2"`));
+        body.push(R(16,16,nodeW_SVG-32,6,color,3));
+
+        let textY = 45;
+        const titleLines = wrapText(node.title, 20, 2);
+        titleLines.forEach(l => {
+            body.push(T(16, textY, l, `font-size="15" font-family="${esc(ff)}" font-weight="${headingW}" fill="${neutral[900]}"`));
+            textY += 18;
+        });
+
+        textY += 6;
+        const descLines = wrapText(node.desc, 25, 6);
+        descLines.forEach(l => {
+            body.push(T(16, textY, l, `font-size="13" font-family="${esc(ff)}" font-weight="${bodyW}" fill="${neutral[500]}"`));
+            textY += 18;
+        });
+        body.push(`</g>`);
+    };
+
+    if(homeNodeSVG) {
+        childNodesSVG.forEach((child, i) => {
+            const cx = startX_svg + i * (nodeW_SVG + gapX_SVG) + nodeW_SVG / 2;
+            body.push(`<path d="M ${rootX_svg} ${rootY_svg + nodeH_SVG} v ${gapY_SVG/2} H ${cx} v ${gapY_SVG/2}" fill="none" stroke="${neutral[300]}" stroke-width="2" stroke-linejoin="round" />`);
+        });
+        renderSVGNode(homeNodeSVG, rootX_svg, rootY_svg);
+    }
+
+    childNodesSVG.forEach((child, i) => {
+        const cx = startX_svg + i * (nodeW_SVG + gapX_SVG) + nodeW_SVG / 2;
+        renderSVGNode(child, cx, childY_svg);
+    });
+
+    body.push(`</g>`);
+    y += 500;
+
+    // REKLAMA A MERCH SVG
+    sHdr("REKLAMA A MERCH (VIZITKY, TRIČKO, BANNER)");
+    body.push(`<g id="Ads">`);
+
+    const adNameStr = content.adName || "Jan Novák";
+    const adRoleStr = content.adRole || "Product Designer";
+    const emailPrefix = (content.adName || "jan").split(' ')[0].toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
+    const emailDomain = (content.brandName || "firma").toLowerCase().replace(/[^a-z0-9]/g, '');
+    const emailStr = `${emailPrefix}@${emailDomain}.cz`;
+    const webStr = `www.${emailDomain}.cz`;
+    const letter = content.brandName ? content.brandName.charAt(0) : "A";
+
+    body.push(`<g id="BusinessCard-Front" transform="translate(${mX}, ${y})">`);
+    body.push(`<defs><pattern id="hatch-bc-f-export" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="12" stroke="#e5e5e5" stroke-width="4"/></pattern></defs>`);
+    body.push(R(0,0,520,300,"url(#hatch-bc-f-export)"));
+    body.push(R(16,16,500,280,"#000000",16,`opacity="0.06"`));
+    body.push(R(10,10,500,280,"#ffffff",16,`stroke="${neutral[200]}" stroke-width="2"`));
+    if(logo) { body.push(`<image href="${esc(logo)}" x="34" y="34" width="52" height="52" preserveAspectRatio="xMidYMid meet" />`); }
+    else {
+      body.push(C(60,60,26,primaryScale[600]));
+      body.push(T(60,60,letter, `dy="0.35em" text-anchor="middle" font-size="24" font-family="${esc(ff)}" fill="#ffffff" font-weight="${headingW}"`));
+    }
+    body.push(T(40,140,adNameStr, `font-size="28" font-family="${esc(ff)}" fill="${neutral[900]}" font-weight="${headingW}"`));
+    body.push(T(40,170,adRoleStr, `font-size="16" font-family="${esc(ff)}" fill="${neutral[500]}" font-weight="${bodyW}"`));
+    body.push(L(40,190,480,190,neutral[200],1));
+    body.push(T(40,220,emailStr, `font-size="14" font-family="${esc(ff)}" fill="${neutral[900]}" font-weight="${bodyW}"`));
+    body.push(T(40,240,"+420 777 123 456", `font-size="14" font-family="${esc(ff)}" fill="${neutral[900]}" font-weight="${bodyW}"`));
+    body.push(T(40,260,webStr, `font-size="14" font-family="${esc(ff)}" fill="${neutral[900]}" font-weight="${bodyW}"`));
+    body.push(`</g>`);
+
+    body.push(`<g id="BusinessCard-Back" transform="translate(${mX + 560}, ${y})">`);
+    body.push(`<defs><pattern id="hatch-bc-b-export" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="12" stroke="#e5e5e5" stroke-width="4"/></pattern></defs>`);
+    body.push(R(0,0,520,300,"url(#hatch-bc-b-export)"));
+    body.push(R(16,16,500,280,"#000000",16,`opacity="0.06"`));
+    body.push(R(10,10,500,280,primaryScale[600],16));
+    if(logo){ body.push(`<image href="${esc(logo)}" x="212" y="102" width="96" height="96" preserveAspectRatio="xMidYMid meet" opacity="0.9" />`); }
+    else {
+      body.push(C(260,150,48,"#ffffff", `opacity="0.15"`));
+      body.push(T(260,150,letter, `dy="0.35em" text-anchor="middle" font-size="48" font-family="${esc(ff)}" fill="#ffffff" font-weight="${headingW}"`));
+    }
+    body.push(`</g>`);
+
+    y += 340;
+
+    body.push(`<g id="T-Shirt" transform="translate(${mX}, ${y})">`);
+    body.push(`<defs><pattern id="hatch-ts-export" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="14" stroke="#e5e5e5" stroke-width="5"/></pattern>
+      <filter id="shadow-ts-e" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="8" stdDeviation="6" flood-opacity="0.2"/></filter></defs>`);
+    body.push(R(0,0,420,420,"url(#hatch-ts-export)",16));
+    body.push(`<g filter="url(#shadow-ts-e)"><path d="M120 120 L160 95 L185 120 L235 120 L260 95 L300 120 L340 165 L310 190 L290 175 L290 330 L130 330 L130 175 L110 190 L80 165 Z" fill="${primaryScale[500]}" stroke="rgba(0,0,0,0.12)" stroke-width="2"/></g>`);
+    body.push(`<path d="M185 120 Q210 145 235 120" fill="none" stroke="rgba(0,0,0,0.2)" stroke-width="4"/>`);
+    if(logo){ body.push(`<image href="${esc(logo)}" x="178" y="168" width="64" height="64" preserveAspectRatio="xMidYMid meet" />`); }
+    else {
+      body.push(C(210,200,32,"#ffffff"));
+      body.push(T(210,200,letter, `dy="0.35em" text-anchor="middle" font-size="32" font-family="${esc(ff)}" font-weight="${headingW}" fill="${primaryScale[500]}"`));
+    }
+    body.push(`</g>`);
+
+    body.push(`<g id="Social-Banner" transform="translate(${mX + 460}, ${y + 12})">`);
+    body.push(R(0,0,1200,396,primaryScale[800],16));
+    body.push(R(50,48,300,300,"#ffffff",16,`stroke="rgba(0,0,0,0.1)" stroke-width="2"`));
+    if(logo){ body.push(`<image href="${esc(logo)}" x="90" y="88" width="220" height="220" preserveAspectRatio="xMidYMid meet" />`); }
+    else {
+      body.push(C(200,198,80,primaryScale[600]));
+      body.push(T(200,198,letter, `dy="0.35em" text-anchor="middle" font-size="80" font-family="${esc(ff)}" font-weight="${headingW}" fill="#ffffff"`));
+    }
+    body.push(T(775,180,content.brandName, `text-anchor="middle" font-size="80" font-family="${esc(ff)}" font-weight="${headingW}" fill="#ffffff"`));
+    body.push(T(775,260,content.heroHeadline, `text-anchor="middle" font-size="40" font-family="${esc(ff)}" font-weight="${bodyW}" fill="#ffffff" opacity="0.8"`));
+    body.push(`</g>`);
+
+    y += 460;
+
+    const footerH=80;
+    body.push(`<g id="Footer">${R(0,y,svgW,footerH,"#0f172a")}`);
+    body.push(T(mX,y+46,`${content.brandName||"Demo styler"} - Manuál značky a UI Kit`,`font-family="${esc(ff)}" font-size="16" font-weight="800" fill="#ffffff"`));
+    body.push(T(svgW-mX,y+44,`Vygenerováno v Demo Styler`,`text-anchor="end" font-family="${esc(ff)}" font-size="14" fill="#94a3b8"`));
+    y+=footerH; body.push(`</g>`);
+
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${svgW}" height="${y}" viewBox="0 0 ${svgW} ${y}"><defs>${defs.join("")}</defs>${R(0,0,svgW,y,"#ffffff")}${body.join("\n")}</svg>`;
+  };
+
+  const twConfig = buildTW();
+  const shadcnCSS = buildShadcn();
+  const cssVars = buildCSS();
+
+  const card={backgroundColor:isDark?"#0f172a":"#fff",borderRadius:"24px",border:`1px solid ${isDark?"#1e293b":"#e2e8f0"}`,boxShadow:"0 4px 20px rgba(0,0,0,.03)",padding:"32px",marginBottom:"24px"};
+  const secLabel={fontSize:"14px",fontWeight:800,color:"#94a3b8",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:"16px",display:"block"};
+
+  return(
+    <div style={{minHeight:"100vh",padding:"48px 24px",fontFamily, backgroundColor: isDark ? "#020617" : "#f1f5f9", color: isDark ? "#f8fafc" : "#0f172a", transition: "background 0.3s ease, color 0.3s ease"}}>
+      <div style={{maxWidth:"1200px",margin:"0 auto"}}>
+        {isInspectorActive && <HoverTooltip info={hoveredColor} />}
+
+        <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:"40px", flexWrap:"wrap", gap:"16px"}}>
+          <div>
+            <h1 style={{fontSize:"42px",fontWeight:900,color:isDark?"#fff":"#0f172a",margin:"0 0 8px",letterSpacing:"-.03em"}}>Demo styler</h1>
+            <p style={{fontSize:"17px",color:isDark?"#94a3b8":"#64748b",margin:0}}>Vytvářejte palety pro Tailwind a Shadcn/UI (Mezerník = Náhodně)</p>
+          </div>
+          <div style={{display:"flex", gap:"12px"}}>
+              <button onClick={()=>setIsInspectorActive(!isInspectorActive)} className="btn-anim" style={{padding:"12px 24px", borderRadius:"12px", backgroundColor:isInspectorActive?primaryScale[500]:(isDark?"#1e293b":"#fff"), border:`1px solid ${isInspectorActive?primaryScale[500]:(isDark?"#334155":"#e2e8f0")}`, color:isInspectorActive?"#fff":(isDark?"#fff":"#0f172a"), fontWeight:800, fontSize:"15px", display:"flex", gap:"10px", alignItems:"center"}}>
+                 {isInspectorActive ? "🔍 Inspektor: ZAPNUTO" : "🔎 Inspektor: VYPNUTO"}
+              </button>
+              <button onClick={()=>setIsDark(!isDark)} className="btn-anim" style={{padding:"12px 24px", borderRadius:"12px", backgroundColor:isDark?"#1e293b":"#fff", border:`1px solid ${isDark?"#334155":"#e2e8f0"}`, color:isDark?"#fff":"#0f172a", fontWeight:800, fontSize:"15px", display:"flex", gap:"10px", alignItems:"center"}}>
+                 {isDark ? "☀️ Světlý režim" : "🌙 Tmavý režim"}
+              </button>
+          </div>
+        </div>
+
+        {/* 1. ZÁKLADNÍ VSTUP BAREV */}
+        <div style={{backgroundColor:isDark?"#0f172a":"#fff",borderRadius:"24px",border:`1px solid ${isDark?"#1e293b":"#e2e8f0"}`,boxShadow:"0 4px 20px rgba(0,0,0,.03)",padding:"32px",marginBottom:"24px"}}>
+          <div style={{display:"grid", gridTemplateColumns:"repeat(auto-fit, minmax(280px, 1fr))", gap:"24px"}}>
+            {[["Primární", primary, setPrimary], ["Sekundární", secondary, setSecondary], ["Terciární", tertiary, setTertiary]].map(([lbl, val, setVal]) => (
+              <div key={lbl} style={{padding:"20px", borderRadius:"16px", border:`1px solid ${isDark?"#1e293b":"#e2e8f0"}`, backgroundColor:isDark?"#1e293b":"#f8fafc"}}>
+                 <span style={{fontSize:"13px",fontWeight:800,color:isDark?"#94a3b8":"#64748b",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:"12px",display:"block"}}>{lbl}</span>
+                 <div style={{display:"flex",alignItems:"center",gap:"12px"}}>
+                    <div style={{width:"48px",height:"48px",borderRadius:"12px",backgroundColor:val,border:`2px solid ${isDark?"#334155":"#e2e8f0"}`,position:"relative",overflow:"hidden",flexShrink:0,cursor:"pointer",boxShadow:`0 4px 14px ${alpha(val,.4)}`}}>
+                      <input type="color" value={val} onChange={e=>setVal(e.target.value)} style={{position:"absolute",inset:0,width:"100%",height:"100%",opacity:0,cursor:"pointer"}}/>
+                    </div>
+                    <input type="text" value={val} maxLength={7} onChange={e=>{if(isHex(e.target.value))setVal(e.target.value);}} style={{width:"100%",padding:"10px 14px",border:`1px solid ${isDark?"#334155":"#e2e8f0"}`,borderRadius:"10px",fontSize:"16px",fontFamily:"ui-monospace,monospace",color:isDark?"#fff":"#334155",backgroundColor:isDark?"#0f172a":"#fff",outline:"none",fontWeight:700}}/>
+                 </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 2. VELKÝ VZORNÍK BAREV (Zabalitelný) */}
+        <CollapsibleSection icon="🎨" title="Rozšířený vzorník barev" isOpen={palettesOpen} onToggle={()=>setPalettesOpen(!palettesOpen)} isDark={isDark}>
+          <div style={{display:"flex", flexDirection:"column", gap:"0"}}>
+              <SwatchRow name="primary" scale={primaryScale} label="Primární (Primary)" copiedKey={copied} onCopy={copy} t={theme}/>
+              <SwatchRow name="secondary" scale={secondaryScale} label="Sekundární (Secondary)" copiedKey={copied} onCopy={copy} t={theme}/>
+              <SwatchRow name="tertiary" scale={tertiaryScale} label="Terciární (Tertiary)" copiedKey={copied} onCopy={copy} t={theme}/>
+              <SwatchRow name="neutral" scale={neutral} label="Neutrální (Neutral)" copiedKey={copied} onCopy={copy} t={theme}/>
+          </div>
+          <div style={{display:"flex", flexDirection:"column", gap:"0", marginTop:"16px"}}>
+              <SwatchRow name="success" scale={status.success} label="Úspěch (Success)" copiedKey={copied} onCopy={copy} t={theme}/>
+              <SwatchRow name="warning" scale={status.warning} label="Varování (Warning)" copiedKey={copied} onCopy={copy} t={theme}/>
+              <SwatchRow name="error" scale={status.error} label="Chyba (Error)" copiedKey={copied} onCopy={copy} t={theme}/>
+          </div>
+        </CollapsibleSection>
+
+        {/* 3. ZNAČKA A OBSAH (Zabalitelný) */}
+        <CollapsibleSection icon="✏️" title="Značka, Obsah & Font" isOpen={settingsOpen} onToggle={()=>setSettingsOpen(!settingsOpen)} isDark={isDark}>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit, minmax(300px, 1fr))",gap:"32px",paddingTop:"24px"}}>
+                <div style={{backgroundColor: isDark ? "#1e293b" : "#f8fafc", border: `1px solid ${isDark ? "#334155" : "#e2e8f0"}`, borderRadius: "16px", padding: "24px"}}>
+                  <span style={{fontSize:"14px",fontWeight:800,color:"#94a3b8",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:"16px",display:"block"}}>Identita & Typografie</span>
+
+                  <div style={{marginBottom:"16px"}}>
+                      <Field label="Název fontu (font-family)" value={appFontFamily} onChange={setAppFontFamily} placeholder="Např. Inter, Poppins, system-ui..." isDark={isDark} t={theme}/>
+                      <Field label="URL adresa fontu (CSS odkaz z webu)" value={appFontUrl} onChange={setAppFontUrl} placeholder="Např. https://fonts.googleapis.com/css2..." isDark={isDark} t={theme}/>
+                  </div>
+
+                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"10px",marginBottom:"12px"}}>
+                      <SelectField label="Řez nadpisů" value={headingW} onChange={v=>setHeadingW(Number(v))} options={WEIGHTS} isDark={isDark} t={theme}/>
+                      <SelectField label="Řez UI prvků" value={uiW} onChange={v=>setUiW(Number(v))} options={WEIGHTS} isDark={isDark} t={theme}/>
+                  </div>
+                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"10px",marginBottom:"16px"}}>
+                      <SelectField label="Běžný text" value={bodyW} onChange={v=>setBodyW(Number(v))} options={WEIGHTS} isDark={isDark} t={theme}/>
+                      <SelectField label="Styl Ikon (Řez)" value={iconW} onChange={setIconW} options={ICON_WEIGHTS} isDark={isDark} t={theme}/>
+                  </div>
+
+                  <div style={{marginBottom:"16px"}}>
+                    <div onClick={()=>logoRef.current?.click()} className="btn-anim" style={{border:`2px dashed ${isDark?"#334155":"#e2e8f0"}`,borderRadius:"12px",padding:"20px",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:"10px",minHeight:"100px",backgroundColor:logo?(isDark?"#0f172a":primaryScale[50]):(isDark?"#0f172a":"#ffffff")}}>
+                      {logo?<img src={logo} style={{maxHeight:"50px",maxWidth:"100%",objectFit:"contain"}}/>:<span style={{fontSize:"14px",color:"#94a3b8",fontWeight:500,textAlign:"center"}}>Nahrát logo<br/><span style={{fontSize:"12px",opacity:.7}}>PNG, SVG</span></span>}
+                    </div>
+                    <input ref={logoRef} type="file" accept="image/*" onChange={e=>handleLogoFile(e.target.files[0])} style={{display:"none"}}/>
+                    <div style={{marginTop:"16px"}}>
+                        <div style={{display:"flex", justifyContent:"space-between", marginBottom:"6px"}}><span style={{fontSize:"13px",fontWeight:700,color:"#64748b"}}>Velikost loga</span><span style={{fontSize:"13px",fontWeight:800,color:primaryScale[500]}}>{logoSize}%</span></div>
+                        <input type="range" min="50" max="200" step="5" value={logoSize} onChange={(e)=>setLogoSize(Number(e.target.value))} style={{width:"100%", cursor:"pointer", accentColor: primaryScale[500]}} />
+                    </div>
+                    {logo&&<button onClick={()=>setLogo(null)} style={{marginTop:"12px",fontSize:"13px",color:status.error[500],background:"none",border:"none",cursor:"pointer",padding:0,fontWeight:700}}>✕ Odstranit logo</button>}
+                  </div>
+                  <Field label="Název projektu" value={content.brandName} onChange={v=>setC("brandName",v)} placeholder="Acme s.r.o." isDark={isDark} t={theme}/>
+                </div>
+
+                <div style={{backgroundColor: isDark ? "#1e293b" : "#f8fafc", border: `1px solid ${isDark ? "#334155" : "#e2e8f0"}`, borderRadius: "16px", padding: "24px"}}>
+                  <span style={{fontSize:"14px",fontWeight:800,color:"#94a3b8",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:"16px",display:"block"}}>Pozadí Hlavičky (Hero)</span>
+                  <div style={{display:"flex",gap:"6px",backgroundColor:isDark?"#0f172a":"#e2e8f0",borderRadius:"10px",padding:"4px", marginBottom:"16px"}}>
+                      {[["gradient","Gradient"],["solid","Barva"],["image","Obrázek"]].map(([k,l])=>(
+                        <button key={k} onClick={()=>setC("heroBgType",k)} className="btn-anim" style={{flex:1, padding:"6px 12px",borderRadius:"6px",fontSize:"13px",fontWeight:600,border:"none",backgroundColor:content.heroBgType===k?(isDark?"#334155":"#fff"):"transparent",color:content.heroBgType===k?(isDark?"#fff":"#0f172a"):"#64748b"}}>{l}</button>
+                      ))}
+                  </div>
+
+                  {content.heroBgType === 'gradient' && (
+                      <SelectField label="Typ gradientu" value={content.heroBgGrad} onChange={v=>setC("heroBgGrad",v)} options={[{label:"Primární do tmava", value:"primary-dark"}, {label:"Primární do Sekundární", value:"primary-sec"}, {label:"Zářivý radiální", value:"radial"}]} isDark={isDark} t={theme}/>
+                  )}
+                  {content.heroBgType === 'solid' && (
+                      <div style={{marginBottom:"12px"}}>
+                          <div style={{fontSize:"13px",fontWeight:theme.uiW,color:"#64748b",marginBottom:"6px"}}>Barva pozadí</div>
+                          <div style={{display:"flex",alignItems:"center",gap:"12px"}}>
+                              <div style={{width:"40px",height:"40px",borderRadius:"8px",backgroundColor:content.heroBgSolid,border:`1px solid ${isDark?"#334155":"#e2e8f0"}`,position:"relative",overflow:"hidden",flexShrink:0,cursor:"pointer"}}>
+                                  <input type="color" value={content.heroBgSolid} onChange={e=>setC("heroBgSolid",e.target.value)} style={{position:"absolute",inset:0,width:"100%",height:"100%",opacity:0,cursor:"pointer"}}/>
+                              </div>
+                              <input type="text" value={content.heroBgSolid} maxLength={7} onChange={e=>setC("heroBgSolid",e.target.value)} style={{width:"100%",padding:"10px 14px",border:`1px solid ${isDark?"#334155":"#e2e8f0"}`,borderRadius:"10px",fontSize:"15px",fontFamily:"ui-monospace,monospace",color:isDark?"#fff":"#334155",backgroundColor:isDark?"#1e293b":"#fff",outline:"none",fontWeight:700}}/>
+                          </div>
+                      </div>
+                  )}
+                  {content.heroBgType === 'image' && (
+                      <>
+                        <Field label="URL obrázku pozadí" value={content.heroBgImg} onChange={v=>setC("heroBgImg",v)} placeholder="https://..." isDark={isDark} t={theme}/>
+                        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"10px",marginBottom:"12px"}}>
+                            <SelectField label="Zarovnání (Pozice)" value={content.heroBgImgPos} onChange={v=>setC("heroBgImgPos",v)} options={[{label:"Střed", value:"center"}, {label:"Nahoru", value:"top"}, {label:"Dolů", value:"bottom"}, {label:"Vlevo", value:"left"}, {label:"Vpravo", value:"right"}]} isDark={isDark} t={theme}/>
+                            <div>
+                                <div style={{display:"flex", justifyContent:"space-between", marginBottom:"6px"}}>
+                                    <span style={{fontSize:"13px",fontWeight:theme.uiW,color:"#64748b"}}>Tmavost masky: {content.heroBgOverlayOpacity}%</span>
+                                </div>
+                                <input type="range" min="0" max="100" value={content.heroBgOverlayOpacity} onChange={(e)=>setC("heroBgOverlayOpacity",Number(e.target.value))} style={{width:"100%", cursor:"pointer", accentColor: primaryScale[500]}} />
+                            </div>
+                        </div>
+                      </>
+                  )}
+
+                  <div style={{height:"12px"}}></div>
+                  <span style={{fontSize:"14px",fontWeight:800,color:"#94a3b8",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:"16px",display:"block"}}>Texty v hlavičce</span>
+                  {["heroHeadline","heroSubtitle","ctaPrimary"].map(k=>(
+                    <Field key={k} label={k} value={content[k]} onChange={v=>setC(k,v)} placeholder="..." isDark={isDark} t={theme}/>
+                  ))}
+                </div>
+
+                <div style={{display:"flex", flexDirection:"column", gap:"24px"}}>
+                    <div style={{backgroundColor: isDark ? "#1e293b" : "#f8fafc", border: `1px solid ${isDark ? "#334155" : "#e2e8f0"}`, borderRadius: "16px", padding: "24px"}}>
+                      <span style={{fontSize:"14px",fontWeight:800,color:"#94a3b8",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:"16px",display:"block"}}>Číselné metriky</span>
+                      {["stat1Value","stat2Value"].map(k=>(
+                         <Field key={k} label={k} value={content[k]} onChange={v=>setC(k,v)} placeholder="..." isDark={isDark} mono small t={theme}/>
+                      ))}
+                    </div>
+
+                    <div style={{backgroundColor: isDark ? "#1e293b" : "#f8fafc", border: `1px solid ${isDark ? "#334155" : "#e2e8f0"}`, borderRadius: "16px", padding: "24px"}}>
+                      <span style={{fontSize:"14px",fontWeight:800,color:"#94a3b8",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:"16px",display:"block"}}>Údaje pro vizitky a merch</span>
+                      <Field label="Jméno a příjmení" value={content.adName} onChange={v=>setC("adName",v)} placeholder="Jan Novák" isDark={isDark} t={theme}/>
+                      <Field label="Pracovní pozice" value={content.adRole} onChange={v=>setC("adRole",v)} placeholder="Product Designer" isDark={isDark} t={theme}/>
+                    </div>
+                </div>
+            </div>
+        </CollapsibleSection>
+
+        {/* 4. MAPA WEBU (Zabalitelný) */}
+        <CollapsibleSection icon="🗺️" title="Mapa webu (Struktura stránek)" isOpen={sitemapOpen} onToggle={()=>setSitemapOpen(!sitemapOpen)} isDark={isDark}>
+            <div style={{display: 'flex', flexDirection: 'column', gap: '12px', paddingTop: '24px'}}>
+                {sitemap.map(p => (
+                    <div key={p.id} style={{display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap', backgroundColor: isDark ? '#1e293b' : '#f8fafc', padding: '12px', borderRadius: '12px', border: `1px solid ${isDark ? '#334155' : '#e2e8f0'}`}}>
+                        <button onClick={() => updateSitemapPage(p.id, 'isHome', true)} className="btn-anim" title="Označit jako Hlavní stránku" style={{background: 'none', border: 'none', padding: '0 8px', cursor: 'pointer', display: 'flex', alignItems: 'center'}}>
+                            <PIcon name="push-pin" weight={p.isHome ? "fill" : "regular"} color={p.isHome ? primaryScale[500] : neutral[400]} size="22px" />
+                        </button>
+
+                        <div style={{flex: 1, color: theme.textBase, fontSize: '14px', fontWeight: theme.headingW}}>
+                            {p.title} <span style={{opacity: 0.5, fontWeight: theme.bodyW, fontSize: '13px', marginLeft: '8px'}}>(upravíte kliknutím v náhledu)</span>
+                        </div>
+
+                        {/* 3 Tečky pro barvu (Label) */}
+                        <div style={{position: 'relative'}}>
+                            <button onClick={() => setActiveSitemapMenu(activeSitemapMenu === p.id ? null : p.id)} className="btn-anim" style={{background: 'none', border: 'none', cursor: 'pointer', color: neutral[500], padding: '4px'}}>
+                                <PIcon name="dots-three" weight="bold" size="24px" />
+                            </button>
+                            {activeSitemapMenu === p.id && (
+                                <div style={{position: 'absolute', right: '0', top: '100%', marginTop: '8px', padding: '8px', background: isDark ? '#0f172a' : '#fff', border: `1px solid ${isDark ? '#334155' : '#e2e8f0'}`, borderRadius: '12px', display: 'flex', gap: '8px', zIndex: 50, boxShadow: '0 10px 25px rgba(0,0,0,0.1)'}}>
+                                    {['core', 'category', 'info', 'conversion', 'warning', 'error', 'legal'].map(c => (
+                                        <div key={c} onClick={() => { updateSitemapPage(p.id, 'label', c); setActiveSitemapMenu(null); }} title={`Barva: ${c}`} style={{width: '24px', height: '24px', borderRadius: '50%', background: getSitemapColor(c), cursor: 'pointer', border: p.label === c ? `2px solid ${isDark ? '#fff' : '#0f172a'}` : '2px solid transparent'}} />
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+
+                        <button onClick={()=>removeSitemapPage(p.id)} className="btn-anim" style={{background: 'none', border: 'none', color: status.error[500], cursor: 'pointer', fontWeight: 'bold', fontSize: '18px', padding: '0 8px'}} title="Smazat">✕</button>
+                    </div>
+                ))}
+                <button onClick={addSitemapPage} className="btn-anim" style={{alignSelf: 'flex-start', marginTop: '8px', padding: '10px 20px', borderRadius: '10px', background: isDark?"#1e293b":"#e2e8f0", border: 'none', color: isDark?"#fff":"#334155", fontSize: '14px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px'}}>
+                    <PIcon name="plus" weight="bold" /> Přidat stránku
+                </button>
+            </div>
+        </CollapsibleSection>
+
+        {/* 5. ŽIVÝ NÁHLED (Vždy otevřený) */}
+        <div style={{backgroundColor:isDark?"#0f172a":"#fff",borderRadius:"24px",border:`1px solid ${isDark?"#1e293b":"#e2e8f0"}`,boxShadow:"0 4px 20px rgba(0,0,0,.03)",marginBottom:"24px", overflow:"hidden"}}>
+          <div style={{padding:"24px 32px", display:"flex",alignItems:"center",justifyContent:"space-between", borderBottom:`1px solid ${isDark?"#1e293b":"#f1f5f9"}`, flexWrap:"wrap", gap:"16px"}}>
+            <span style={{fontSize:"14px",fontWeight:800,color:"#94a3b8",textTransform:"uppercase",letterSpacing:"0.1em",margin:0}}>👀 Živý Náhled <span style={{color:primaryScale[500], fontWeight:600, marginLeft: "8px", textTransform: "none", letterSpacing: "normal"}}>{isInspectorActive ? "(Zkuste myší přejet libovolný prvek)" : "(Pro detekci barev zapněte Inspektor nahoře)"}</span></span>
+            <div style={{display:"flex",gap:"6px",backgroundColor:isDark?"#1e293b":"#f1f5f9",borderRadius:"12px",padding:"6px", flexWrap:"wrap"}}>
+              {[["sitemap", "🗺️ Mapa webu"], ["ads", "📢 Reklama"], ["website","💻 Web"], ["components", "🧩 Komponenty"], ["icons", "🌠 Ikony"], ["mobile","📱 Mobil"], ["dashboard","📊 Aplikace"]].map(([t,l])=>(
+                <button key={t} onClick={()=>setTab(t)} className="btn-anim" style={{padding:"10px 20px",borderRadius:"8px",fontSize:"15px",fontWeight:800,border:"none",backgroundColor:tab===t?(isDark?"#334155":"#fff"):"transparent",color:tab===t?(isDark?"#fff":"#0f172a"):"#64748b"}}>{l}</button>
+              ))}
+            </div>
+          </div>
+
+          <div
+             className={isInspectorActive ? "inspector-mode" : ""}
+             onMouseMove={handlePreviewMouseMove}
+             onMouseLeave={() => setHoveredColor(null)}
+             onClickCapture={(e) => { if (isInspectorActive) { e.preventDefault(); e.stopPropagation(); } }}
+             style={{backgroundColor:theme.bgBase, borderBottomLeftRadius:"24px", borderBottomRightRadius:"24px", transition: "background 0.3s ease"}}>
+             {tab==="sitemap" && <SitemapPreview sitemap={sitemap} brand={primaryScale} secondary={secondaryScale} tertiary={tertiaryScale} neutral={neutral} status={status} t={theme} appFontFamily={appFontFamily} updateSitemapPage={updateSitemapPage} />}
+             {tab==="ads" && <AdsPreview brand={primaryScale} secondary={secondaryScale} neutral={neutral} logo={logo} content={content} t={theme} />}
+             {tab==="website" && <WebsitePreview brand={primaryScale} secondary={secondaryScale} neutral={neutral} status={status} logo={logo} logoSize={logoSize} content={content} t={theme} isDark={isDark} />}
+             {tab==="mobile" && <MobilePreview brand={primaryScale} secondary={secondaryScale} neutral={neutral} status={status} logo={logo} logoSize={logoSize} content={content} t={theme} isDark={isDark} />}
+             {tab==="dashboard" && <DashboardPreview brand={primaryScale} neutral={neutral} status={status} logo={logo} logoSize={logoSize} content={content} t={theme} />}
+             {tab==="components" && <ComponentPreview brand={primaryScale} secondary={secondaryScale} tertiary={tertiaryScale} neutral={neutral} status={status} t={theme} />}
+             {tab==="icons" && <IconsPreview brand={primaryScale} secondary={secondaryScale} tertiary={tertiaryScale} neutral={neutral} status={status} t={theme} />}
+          </div>
+        </div>
+
+        {/* 6. KÓD A EXPORT (Zabalitelný, výchozí skrytý) */}
+        <CollapsibleSection icon="💾" title="Kód & Export" isOpen={exportOpen} onToggle={()=>setExportOpen(!exportOpen)} isDark={isDark}>
+          <div style={{display:"flex",gap:"16px",marginBottom:"24px", flexWrap:"wrap", paddingTop: "24px"}}>
+            {[{k:"tw",label:"Tailwind Config",text:twConfig},{k:"shadcn",label:"Shadcn/UI (CSS)",text:shadcnCSS},{k:"css",label:"Standardní CSS",text:cssVars}].map(({k,label,text})=>{
+              const ok=copied===k;
+              return(
+                <button key={k} onClick={()=>copy(text,k)} className="btn-anim" style={{flex:1, minWidth:"200px", display:"flex",alignItems:"center",justifyContent:"center",gap:"10px",padding:"16px 24px",borderRadius:"12px",fontSize:"16px",fontWeight:800,border:`2px solid ${ok?status.success[500]:isDark?"#1e293b":"#e2e8f0"}`,backgroundColor:ok?status.success[isDark?900:50]:(isDark?"#1e293b":"#fff"),color:ok?status.success[isDark?400:700]:(isDark?"#fff":"#334155")}}>{ok?"✓ Zkopírováno!":"📋 "+label}</button>
+              );
+            })}
+          </div>
+
+          <button onClick={()=>{const svg=buildSVG();if(svg)downloadSVG(svg,`${(content.brandName||"demo").toLowerCase().replace(/[^a-z0-9]+/g,"-")}-paleta.svg`);}} className="btn-anim" style={{width:"100%",display:"flex",alignItems:"center",justifyContent:"center",gap:"12px",padding:"16px 24px",borderRadius:"12px",fontSize:"16px",fontWeight:800,border:`2px solid ${primaryScale[isDark?800:200]}`,background:`linear-gradient(135deg, ${primaryScale[isDark?900:50]} 0%, ${isDark?"#0f172a":"#fff"} 100%)`,color:primaryScale[isDark?300:700], marginBottom:"24px"}}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Stáhnout jako kompletní vektor (SVG) pro Figmu
+          </button>
+
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit, minmax(300px, 1fr))",gap:"20px"}}>
+            <div>
+              <p style={{fontSize:"13px",fontFamily:"ui-monospace,monospace",color:"#94a3b8",marginBottom:"8px",fontWeight:700}}>tailwind.config.js</p>
+              <CodeBlock code={twConfig} color="#86efac" t={theme}/>
+            </div>
+            <div>
+              <p style={{fontSize:"13px",fontFamily:"ui-monospace,monospace",color:"#94a3b8",marginBottom:"8px",fontWeight:700}}>styles.css</p>
+              <CodeBlock code={cssVars} color="#93c5fd" t={theme}/>
+            </div>
+          </div>
+        </CollapsibleSection>
+
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(
+    <ErrorBoundary>
+        <PaletteGenerator/>
+    </ErrorBoundary>
+);
+</script>
+</body>
+</html>
